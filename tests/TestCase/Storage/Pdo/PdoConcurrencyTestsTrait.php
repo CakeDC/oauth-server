@@ -10,6 +10,7 @@ use CakeDC\OAuth\Server\Support\Uuid;
 use CakeDC\OAuth\Server\Test\Support\HookedPdo;
 use CakeDC\OAuth\Server\Token\TokenType;
 use PDO;
+use PDOException;
 
 /**
  * Races a sequential contract cannot show: another request commits between the storage's read and its
@@ -130,5 +131,24 @@ trait PdoConcurrencyTestsTrait
         $this->assertNotNull($storage->findClientById($client->id));
         $this->assertNotNull($storage->findTokenById($fresh->id));
         $this->assertNull($storage->findTokenById($old->id));
+    }
+
+    public function testARevocationThatLosesADeadlockIsTriedAgain(): void
+    {
+        $pdo = $this->connect();
+        $storage = new PdoStorage($pdo);
+        $client = $this->makeClient();
+        $storage->saveClient($client);
+        $token = $this->makeToken($client);
+        $storage->saveToken($token);
+        $pdo->beforePrepare('UPDATE oauth_tokens SET revoked_at', static function (): void {
+            $deadlock = new PDOException('Deadlock found when trying to get lock; try restarting transaction');
+            $deadlock->errorInfo = ['40001', 1213, 'Deadlock found when trying to get lock'];
+
+            throw $deadlock;
+        });
+
+        $this->assertSame(1, $storage->revokeTokenFamily($token->familyId, $this->instant(5)));
+        $this->assertNotNull($storage->findTokenById($token->id)?->revokedAt);
     }
 }
