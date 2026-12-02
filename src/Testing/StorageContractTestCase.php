@@ -33,8 +33,10 @@ abstract class StorageContractTestCase extends TestCase
 
     /**
      * 2026-01-01 00:00:00 UTC plus $seconds.
+     *
+     * Not "at": PHPUnit 9 has a static method of that name.
      */
-    protected function at(int $seconds = 0): DateTimeImmutable
+    protected function instant(int $seconds = 0): DateTimeImmutable
     {
         return Time::plus(new DateTimeImmutable('2026-01-01 00:00:00', new DateTimeZone('UTC')), $seconds);
     }
@@ -56,15 +58,15 @@ abstract class StorageContractTestCase extends TestCase
             redirectUris: ['https://app.example.com/cb', 'http://127.0.0.1/cb'],
             grantTypes: ['authorization_code', 'refresh_token'],
             authMethod: ClientAuthMethod::SecretBasic,
-            createdAt: $this->at($createdAt),
+            createdAt: $this->instant($createdAt),
             secretHash: TokenGenerator::hash('secret'),
             scopes: ['content:read', 'content:write'],
             clientUri: 'https://app.example.com',
             logoUri: 'https://app.example.com/logo.png',
             allowIntrospection: true,
             metadata: ['client_name' => 'Test client', 'nested' => ['a' => 1]],
-            metadataFetchedAt: $this->at(10),
-            metadataExpiresAt: $this->at(310),
+            metadataFetchedAt: $this->instant(10),
+            metadataExpiresAt: $this->instant(310),
             lastUsedAt: null,
             revokedAt: null,
         );
@@ -84,8 +86,8 @@ abstract class StorageContractTestCase extends TestCase
             resource: 'https://example.com/mcp',
             scopes: ['content:read', 'offline_access'],
             codeChallenge: str_repeat('a', 43),
-            expiresAt: $this->at($expiresIn),
-            createdAt: $this->at(),
+            expiresAt: $this->instant($expiresIn),
+            createdAt: $this->instant(),
         );
     }
 
@@ -111,8 +113,8 @@ abstract class StorageContractTestCase extends TestCase
             subjectType: $subjectType,
             resource: 'https://example.com/mcp',
             scopes: ['content:read'],
-            createdAt: $this->at($createdAt),
-            expiresAt: $expiresIn === null ? null : $this->at($createdAt + $expiresIn),
+            createdAt: $this->instant($createdAt),
+            expiresAt: $expiresIn === null ? null : $this->instant($createdAt + $expiresIn),
             name: $client === null ? 'CI token' : null,
             parentId: null,
         );
@@ -153,12 +155,12 @@ abstract class StorageContractTestCase extends TestCase
         $storage = $this->createStorage();
         $client = $this->makeClient();
         $storage->saveClient($client);
-        $storage->saveClient($client->withRevokedAt($this->at(100)));
+        $storage->saveClient($client->withRevokedAt($this->instant(100)));
 
         $found = $storage->findClientById($client->id);
         $this->assertNotNull($found);
         $this->assertTrue($found->isRevoked());
-        $this->assertEquals($this->at(100), $found->revokedAt);
+        $this->assertEquals($this->instant(100), $found->revokedAt);
         $this->assertCount(1, $storage->findClients());
     }
 
@@ -170,14 +172,14 @@ abstract class StorageContractTestCase extends TestCase
         $storage = $this->createStorage();
         $client = $this->makeClient();
         $storage->saveClient($client);
-        $storage->saveClient($client->withRevokedAt($this->at(100)));
+        $storage->saveClient($client->withRevokedAt($this->instant(100)));
         $storage->saveClient($client);
-        $storage->saveClient($client->withRevokedAt($this->at(200)));
+        $storage->saveClient($client->withRevokedAt($this->instant(200)));
 
         $found = $storage->findClientById($client->id);
         $this->assertNotNull($found);
         $this->assertTrue($found->isRevoked());
-        $this->assertEquals($this->at(100), $found->revokedAt);
+        $this->assertEquals($this->instant(100), $found->revokedAt);
     }
 
     /**
@@ -192,7 +194,7 @@ abstract class StorageContractTestCase extends TestCase
         $storage->saveClient($first);
         $second = new Client(...array_merge(
             get_object_vars($this->makeClient(ClientType::MetadataDocument, $clientId)),
-            ['name' => 'Another row', 'revokedAt' => $this->at(5)],
+            ['name' => 'Another row', 'revokedAt' => $this->instant(5)],
         ));
 
         try {
@@ -232,7 +234,7 @@ abstract class StorageContractTestCase extends TestCase
         $this->assertCount(3, $storage->findClients());
         $dynamic = $storage->findClients(ClientType::Dynamic);
         $this->assertCount(2, $dynamic);
-        $this->assertEquals($this->at(5), $dynamic[0]->createdAt);
+        $this->assertEquals($this->instant(5), $dynamic[0]->createdAt);
     }
 
     /**
@@ -243,9 +245,9 @@ abstract class StorageContractTestCase extends TestCase
         $storage = $this->createStorage();
         $client = $this->makeClient();
         $storage->saveClient($client);
-        $storage->touchClient($client->id, $this->at(50));
+        $storage->touchClient($client->id, $this->instant(50));
 
-        $this->assertEquals($this->at(50), $storage->findClientById($client->id)?->lastUsedAt);
+        $this->assertEquals($this->instant(50), $storage->findClientById($client->id)?->lastUsedAt);
     }
 
     /**
@@ -260,11 +262,11 @@ abstract class StorageContractTestCase extends TestCase
         $storage->saveCode($code);
 
         $this->assertEquals($code, $storage->findCodeByHash($code->codeHash));
-        $this->assertTrue($storage->consumeCode($code->id, $this->at(5), '00000000-0000-4000-8000-0000000000f1'));
-        $this->assertFalse($storage->consumeCode($code->id, $this->at(6), '00000000-0000-4000-8000-0000000000f2'));
+        $this->assertTrue($storage->consumeCode($code->id, $this->instant(5), '00000000-0000-4000-8000-0000000000f1'));
+        $this->assertFalse($storage->consumeCode($code->id, $this->instant(6), '00000000-0000-4000-8000-0000000000f2'));
 
         $used = $storage->findCodeByHash($code->codeHash);
-        $this->assertEquals($this->at(5), $used?->usedAt);
+        $this->assertEquals($this->instant(5), $used?->usedAt);
         $this->assertSame('00000000-0000-4000-8000-0000000000f1', $used?->familyId);
         $this->assertNull($storage->findCodeByHash('unknown'));
     }
@@ -288,8 +290,8 @@ abstract class StorageContractTestCase extends TestCase
             resource: 'https://example.com/mcp',
             scopes: ['content:write'],
             codeChallenge: str_repeat('b', 43),
-            expiresAt: $this->at(600),
-            createdAt: $this->at(),
+            expiresAt: $this->instant(600),
+            createdAt: $this->instant(),
         );
 
         try {
@@ -301,7 +303,7 @@ abstract class StorageContractTestCase extends TestCase
 
         $this->assertEquals($code, $storage->findCodeByHash($code->codeHash));
         $this->assertNull($storage->findCodeByHash($other->codeHash));
-        $this->assertTrue($storage->consumeCode($code->id, $this->at(5), '00000000-0000-4000-8000-0000000000f1'));
+        $this->assertTrue($storage->consumeCode($code->id, $this->instant(5), '00000000-0000-4000-8000-0000000000f1'));
     }
 
     /**
@@ -324,7 +326,7 @@ abstract class StorageContractTestCase extends TestCase
         foreach ([$pendingFirst, $pendingSecond, $expired, $used, $foreign, $otherCase] as $code) {
             $storage->saveCode($code);
         }
-        $storage->consumeCode($used->id, $this->at(1), '00000000-0000-4000-8000-0000000000f1');
+        $storage->consumeCode($used->id, $this->instant(1), '00000000-0000-4000-8000-0000000000f1');
 
         $this->assertSame(2, $storage->deleteCodesBySubject('42', $first->id));
         $this->assertNull($storage->findCodeByHash($pendingFirst->codeHash));
@@ -335,7 +337,7 @@ abstract class StorageContractTestCase extends TestCase
         $this->assertSame(0, $storage->deleteCodesBySubject('42'));
         $this->assertNull($storage->findCodeByHash($pendingSecond->codeHash));
         $kept = $storage->findCodeByHash($used->codeHash);
-        $this->assertEquals($this->at(1), $kept?->usedAt);
+        $this->assertEquals($this->instant(1), $kept?->usedAt);
         $this->assertSame('00000000-0000-4000-8000-0000000000f1', $kept?->familyId);
         $this->assertNotNull($storage->findCodeByHash($foreign->codeHash));
 
@@ -361,7 +363,7 @@ abstract class StorageContractTestCase extends TestCase
         foreach ([$mine, $someoneElses, $used, $notMine] as $code) {
             $storage->saveCode($code);
         }
-        $storage->consumeCode($used->id, $this->at(1), '00000000-0000-4000-8000-0000000000f1');
+        $storage->consumeCode($used->id, $this->instant(1), '00000000-0000-4000-8000-0000000000f1');
 
         $this->assertSame(2, $storage->deleteCodesByClient($client->id));
         $this->assertSame(0, $storage->deleteCodesByClient($client->id));
@@ -392,8 +394,8 @@ abstract class StorageContractTestCase extends TestCase
             subjectType: SubjectType::User,
             resource: 'https://example.com/mcp',
             scopes: ['content:write'],
-            createdAt: $this->at(),
-            expiresAt: $this->at(7200),
+            createdAt: $this->instant(),
+            expiresAt: $this->instant(7200),
             name: null,
             parentId: null,
         );
@@ -430,11 +432,11 @@ abstract class StorageContractTestCase extends TestCase
             subjectType: SubjectType::User,
             resource: 'https://example.com/mcp',
             scopes: ['content:read', 'content:write'],
-            createdAt: $this->at(),
-            expiresAt: $this->at(100),
+            createdAt: $this->instant(),
+            expiresAt: $this->instant(100),
             name: null,
             parentId: Uuid::v4(),
-            familyStartedAt: $this->at(-50),
+            familyStartedAt: $this->instant(-50),
             rotationSeal: base64_encode(str_repeat("\x9f", 140)),
         );
         $storage->saveToken($token);
@@ -458,9 +460,9 @@ abstract class StorageContractTestCase extends TestCase
         $token = $this->makeToken($client, TokenType::Refresh);
         $storage->saveToken($token);
 
-        $this->assertTrue($storage->markTokenUsed($token->id, $this->at(3)));
-        $this->assertFalse($storage->markTokenUsed($token->id, $this->at(4)));
-        $this->assertEquals($this->at(3), $storage->findTokenById($token->id)?->usedAt);
+        $this->assertTrue($storage->markTokenUsed($token->id, $this->instant(3)));
+        $this->assertFalse($storage->markTokenUsed($token->id, $this->instant(4)));
+        $this->assertEquals($this->instant(3), $storage->findTokenById($token->id)?->usedAt);
     }
 
     /**
@@ -476,7 +478,7 @@ abstract class StorageContractTestCase extends TestCase
         $storage->saveToken($token);
         $this->assertSame(base64_encode('sealed pair'), $storage->findTokenById($token->id)?->rotationSeal);
 
-        $this->assertTrue($storage->markTokenUsed($token->id, $this->at(3)));
+        $this->assertTrue($storage->markTokenUsed($token->id, $this->instant(3)));
 
         $this->assertNull($storage->findTokenByHash($token->tokenHash)?->rotationSeal);
     }
@@ -491,9 +493,9 @@ abstract class StorageContractTestCase extends TestCase
         $storage->saveClient($client);
         $token = $this->makeToken($client, TokenType::Refresh);
         $storage->saveToken($token);
-        $storage->revokeToken($token->id, $this->at(1));
+        $storage->revokeToken($token->id, $this->instant(1));
 
-        $this->assertFalse($storage->markTokenUsed($token->id, $this->at(2)));
+        $this->assertFalse($storage->markTokenUsed($token->id, $this->instant(2)));
         $this->assertNull($storage->findTokenById($token->id)?->usedAt);
     }
 
@@ -513,11 +515,11 @@ abstract class StorageContractTestCase extends TestCase
             $storage->saveToken($token);
         }
 
-        $storage->revokeToken($a->id, $this->at(1));
-        $this->assertSame(1, $storage->revokeTokenFamily($family, $this->at(2)));
-        $this->assertSame(0, $storage->revokeTokenFamily($family, $this->at(3)));
-        $this->assertEquals($this->at(1), $storage->findTokenById($a->id)?->revokedAt);
-        $this->assertEquals($this->at(2), $storage->findTokenById($b->id)?->revokedAt);
+        $storage->revokeToken($a->id, $this->instant(1));
+        $this->assertSame(1, $storage->revokeTokenFamily($family, $this->instant(2)));
+        $this->assertSame(0, $storage->revokeTokenFamily($family, $this->instant(3)));
+        $this->assertEquals($this->instant(1), $storage->findTokenById($a->id)?->revokedAt);
+        $this->assertEquals($this->instant(2), $storage->findTokenById($b->id)?->revokedAt);
         $this->assertNull($storage->findTokenById($other->id)?->revokedAt);
     }
 
@@ -537,10 +539,10 @@ abstract class StorageContractTestCase extends TestCase
         $storage->saveToken($this->makeToken($second, subject: '43'));
         $storage->saveToken($this->makeToken($second, subject: '42', subjectType: SubjectType::Client));
 
-        $this->assertSame(2, $storage->revokeTokensBySubject('42', SubjectType::User, $this->at(1)));
-        $this->assertSame(2, $storage->revokeTokensByClient($second->id, $this->at(2)));
-        $this->assertSame(0, $storage->revokeTokensByClient($second->id, $this->at(3)));
-        $this->assertEquals($this->at(1), $storage->findTokenById($secondUser->id)?->revokedAt);
+        $this->assertSame(2, $storage->revokeTokensBySubject('42', SubjectType::User, $this->instant(1)));
+        $this->assertSame(2, $storage->revokeTokensByClient($second->id, $this->instant(2)));
+        $this->assertSame(0, $storage->revokeTokensByClient($second->id, $this->instant(3)));
+        $this->assertEquals($this->instant(1), $storage->findTokenById($secondUser->id)?->revokedAt);
     }
 
     /**
@@ -560,11 +562,11 @@ abstract class StorageContractTestCase extends TestCase
         foreach ([$live, $older, $personal, $expired, $revoked, $foreign] as $token) {
             $storage->saveToken($token);
         }
-        $storage->revokeToken($revoked->id, $this->at(1));
+        $storage->revokeToken($revoked->id, $this->instant(1));
 
-        $active = $storage->findActiveTokensBySubject('42', SubjectType::User, $this->at(60));
+        $active = $storage->findActiveTokensBySubject('42', SubjectType::User, $this->instant(60));
         $this->assertSame([$older->id, $live->id, $personal->id], array_map(fn(Token $t) => $t->id, $active));
-        $this->assertSame([], $storage->findActiveTokensBySubject('42', SubjectType::Client, $this->at(60)));
+        $this->assertSame([], $storage->findActiveTokensBySubject('42', SubjectType::Client, $this->instant(60)));
     }
 
     /**
@@ -596,9 +598,9 @@ abstract class StorageContractTestCase extends TestCase
         $storage->saveClient($client);
         $token = $this->makeToken($client);
         $storage->saveToken($token);
-        $storage->touchToken($token->id, $this->at(30));
+        $storage->touchToken($token->id, $this->instant(30));
 
-        $this->assertEquals($this->at(30), $storage->findTokenById($token->id)?->lastUsedAt);
+        $this->assertEquals($this->instant(30), $storage->findTokenById($token->id)?->lastUsedAt);
     }
 
     /**
@@ -609,7 +611,15 @@ abstract class StorageContractTestCase extends TestCase
         $storage = $this->createStorage();
         $client = $this->makeClient();
         $storage->saveClient($client);
-        $first = new Consent(Uuid::v4(), '42', $client->id, 'https://example.com/mcp', ['a'], $this->at(), $this->at());
+        $first = new Consent(
+            Uuid::v4(),
+            '42',
+            $client->id,
+            'https://example.com/mcp',
+            ['a'],
+            $this->instant(),
+            $this->instant(),
+        );
         $storage->saveConsent($first);
         $storage->saveConsent(
             new Consent(
@@ -618,32 +628,48 @@ abstract class StorageContractTestCase extends TestCase
                 $client->id,
                 'https://example.com/mcp',
                 ['a', 'b'],
-                $this->at(9),
-                $this->at(9),
+                $this->instant(9),
+                $this->instant(9),
             ),
         );
         $storage->saveConsent(
-            new Consent(Uuid::v4(), '42', $client->id, 'https://example.com/api', ['x'], $this->at(), $this->at()),
+            new Consent(
+                Uuid::v4(),
+                '42',
+                $client->id,
+                'https://example.com/api',
+                ['x'],
+                $this->instant(),
+                $this->instant(),
+            ),
         );
 
         $found = $storage->findConsent('42', $client->id, 'https://example.com/mcp');
         $this->assertNotNull($found);
         $this->assertSame($first->id, $found->id);
         $this->assertSame(['a', 'b'], $found->scopes);
-        $this->assertEquals($this->at(), $found->createdAt);
-        $this->assertEquals($this->at(9), $found->modifiedAt);
+        $this->assertEquals($this->instant(), $found->createdAt);
+        $this->assertEquals($this->instant(9), $found->modifiedAt);
         $this->assertSame(['x'], $storage->findConsent('42', $client->id, 'https://example.com/api')?->scopes);
         $this->assertNull($storage->findConsent('43', $client->id, 'https://example.com/mcp'));
 
         // Saved again under its own id, as ConsentService does for a known consent.
         $resource = 'https://example.com/mcp';
         $storage->saveConsent(
-            new Consent($first->id, '42', $client->id, $resource, ['a', 'b', 'c'], $this->at(), $this->at(20)),
+            new Consent(
+                $first->id,
+                '42',
+                $client->id,
+                $resource,
+                ['a', 'b', 'c'],
+                $this->instant(),
+                $this->instant(20),
+            ),
         );
         $again = $storage->findConsent('42', $client->id, $resource);
         $this->assertNotNull($again);
         $this->assertSame(['a', 'b', 'c'], $again->scopes);
-        $this->assertEquals($this->at(20), $again->modifiedAt);
+        $this->assertEquals($this->instant(20), $again->modifiedAt);
         $this->assertCount(2, $storage->findConsentsBySubject('42'));
     }
 
@@ -656,7 +682,15 @@ abstract class StorageContractTestCase extends TestCase
         $client = $this->makeClient();
         $storage->saveClient($client);
         $storage->saveConsent(
-            new Consent(Uuid::v4(), '42', $client->id, 'https://example.com/mcp', ['a'], $this->at(), $this->at()),
+            new Consent(
+                Uuid::v4(),
+                '42',
+                $client->id,
+                'https://example.com/mcp',
+                ['a'],
+                $this->instant(),
+                $this->instant(),
+            ),
         );
         $storage->deleteConsent('42', $client->id, 'https://example.com/mcp');
 
@@ -683,10 +717,10 @@ abstract class StorageContractTestCase extends TestCase
         foreach ([$oldExpired, $recentExpired, $oldRevoked, $recentRevoked, $live] as $token) {
             $storage->saveToken($token);
         }
-        $storage->revokeToken($oldRevoked->id, $this->at(60));
-        $storage->revokeToken($recentRevoked->id, $this->at(3 * 86400));
+        $storage->revokeToken($oldRevoked->id, $this->instant(60));
+        $storage->revokeToken($recentRevoked->id, $this->instant(3 * 86400));
 
-        $result = $storage->prune($this->at(4 * 86400), 2 * 86400, 86400);
+        $result = $storage->prune($this->instant(4 * 86400), 2 * 86400, 86400);
 
         $this->assertSame(1, $result->codes);
         $this->assertSame(2, $result->tokens);
@@ -717,10 +751,18 @@ abstract class StorageContractTestCase extends TestCase
         foreach ([$registered, $abandoned, $touchedRecently, $touchedLongAgo, $oldMetadata, $inUse, $recent] as $c) {
             $storage->saveClient($c);
         }
-        $storage->touchClient($touchedRecently->id, $this->at(9 * $day));
-        $storage->touchClient($touchedLongAgo->id, $this->at($day));
+        $storage->touchClient($touchedRecently->id, $this->instant(9 * $day));
+        $storage->touchClient($touchedLongAgo->id, $this->instant($day));
         $storage->saveConsent(
-            new Consent(Uuid::v4(), '42', $abandoned->id, 'https://example.com/mcp', ['a'], $this->at(), $this->at()),
+            new Consent(
+                Uuid::v4(),
+                '42',
+                $abandoned->id,
+                'https://example.com/mcp',
+                ['a'],
+                $this->instant(),
+                $this->instant(),
+            ),
         );
         $expiredCode = $this->makeCode($abandoned, 60);
         $liveCode = $this->makeCode($abandoned, 20 * $day);
@@ -730,11 +772,11 @@ abstract class StorageContractTestCase extends TestCase
         $expiredRecently = $this->makeToken($abandoned, expiresIn: 3600, createdAt: 9 * $day);
         $storage->saveToken($revokedRecently);
         $storage->saveToken($expiredRecently);
-        $storage->revokeToken($revokedRecently->id, $this->at(9 * $day + 43200));
+        $storage->revokeToken($revokedRecently->id, $this->instant(9 * $day + 43200));
         $liveToken = $this->makeToken($inUse, TokenType::Refresh, expiresIn: 30 * $day);
         $storage->saveToken($liveToken);
 
-        $result = $storage->prune($this->at(10 * $day), 2 * $day, $day);
+        $result = $storage->prune($this->instant(10 * $day), 2 * $day, $day);
 
         $this->assertSame(2, $result->codes);
         $this->assertSame(2, $result->tokens);
@@ -765,11 +807,43 @@ abstract class StorageContractTestCase extends TestCase
         $storage->saveClient($first);
         $storage->saveClient($second);
         $resource = 'https://example.com/mcp';
-        $newest = new Consent(Uuid::v4(), 'Alice', $second->id, $resource, ['b'], $this->at(300), $this->at(300));
-        $oldest = new Consent(Uuid::v4(), 'Alice', $first->id, $resource, ['a'], $this->at(100), $this->at(100));
-        $lower = new Consent(Uuid::v4(), 'alice', $first->id, $resource, ['c'], $this->at(200), $this->at(200));
+        $newest = new Consent(
+            Uuid::v4(),
+            'Alice',
+            $second->id,
+            $resource,
+            ['b'],
+            $this->instant(300),
+            $this->instant(300),
+        );
+        $oldest = new Consent(
+            Uuid::v4(),
+            'Alice',
+            $first->id,
+            $resource,
+            ['a'],
+            $this->instant(100),
+            $this->instant(100),
+        );
+        $lower = new Consent(
+            Uuid::v4(),
+            'alice',
+            $first->id,
+            $resource,
+            ['c'],
+            $this->instant(200),
+            $this->instant(200),
+        );
         $elsewhere = 'https://other.example/api';
-        $other = new Consent(Uuid::v4(), 'Alice', $first->id, $elsewhere, ['d'], $this->at(200), $this->at(200));
+        $other = new Consent(
+            Uuid::v4(),
+            'Alice',
+            $first->id,
+            $elsewhere,
+            ['d'],
+            $this->instant(200),
+            $this->instant(200),
+        );
         foreach ([$newest, $oldest, $lower, $other] as $consent) {
             $storage->saveConsent($consent);
         }
@@ -805,13 +879,13 @@ abstract class StorageContractTestCase extends TestCase
         foreach ([$revokedDynamic, $revokedMetadata, $unused] as $client) {
             $storage->saveClient($client);
         }
-        $storage->saveClient($revokedDynamic->withRevokedAt($this->at(2 * $day)));
-        $storage->saveClient($revokedMetadata->withRevokedAt($this->at(2 * $day)));
+        $storage->saveClient($revokedDynamic->withRevokedAt($this->instant(2 * $day)));
+        $storage->saveClient($revokedMetadata->withRevokedAt($this->instant(2 * $day)));
         $oldToken = $this->makeToken($revokedDynamic, expiresIn: null);
         $storage->saveToken($oldToken);
-        $storage->revokeToken($oldToken->id, $this->at(2 * $day));
+        $storage->revokeToken($oldToken->id, $this->instant(2 * $day));
 
-        $result = $storage->prune($this->at(20 * $day), 2 * $day, $day);
+        $result = $storage->prune($this->instant(20 * $day), 2 * $day, $day);
 
         $this->assertSame(1, $result->clients);
         $this->assertSame(1, $result->tokens);
@@ -832,15 +906,23 @@ abstract class StorageContractTestCase extends TestCase
         $token = $this->makeToken($client, subject: 'Alice');
         $storage->saveToken($token);
         $storage->saveConsent(
-            new Consent(Uuid::v4(), 'Alice', $client->id, 'https://example.com/mcp', ['a'], $this->at(), $this->at()),
+            new Consent(
+                Uuid::v4(),
+                'Alice',
+                $client->id,
+                'https://example.com/mcp',
+                ['a'],
+                $this->instant(),
+                $this->instant(),
+            ),
         );
 
-        $this->assertSame([], $storage->findActiveTokensBySubject('alice', SubjectType::User, $this->at(1)));
-        $this->assertSame(0, $storage->revokeTokensBySubject('alice', SubjectType::User, $this->at(1)));
+        $this->assertSame([], $storage->findActiveTokensBySubject('alice', SubjectType::User, $this->instant(1)));
+        $this->assertSame(0, $storage->revokeTokensBySubject('alice', SubjectType::User, $this->instant(1)));
         $this->assertNull($storage->findConsent('alice', $client->id, 'https://example.com/mcp'));
         $storage->deleteConsent('alice', $client->id, 'https://example.com/mcp');
         $this->assertNotNull($storage->findConsent('Alice', $client->id, 'https://example.com/mcp'));
-        $this->assertCount(1, $storage->findActiveTokensBySubject('Alice', SubjectType::User, $this->at(1)));
+        $this->assertCount(1, $storage->findActiveTokensBySubject('Alice', SubjectType::User, $this->instant(1)));
         $this->assertNull($storage->findTokenById($token->id)?->revokedAt);
     }
 
@@ -854,17 +936,17 @@ abstract class StorageContractTestCase extends TestCase
         foreach (['not-a-uuid', Uuid::v4()] as $id) {
             $this->assertNull($storage->findClientById($id));
             $this->assertNull($storage->findTokenById($id));
-            $this->assertFalse($storage->consumeCode($id, $this->at(1), Uuid::v4()));
-            $this->assertFalse($storage->markTokenUsed($id, $this->at(1)));
-            $this->assertSame(0, $storage->revokeTokenFamily($id, $this->at(1)));
-            $this->assertSame(0, $storage->revokeTokensByClient($id, $this->at(1)));
+            $this->assertFalse($storage->consumeCode($id, $this->instant(1), Uuid::v4()));
+            $this->assertFalse($storage->markTokenUsed($id, $this->instant(1)));
+            $this->assertSame(0, $storage->revokeTokenFamily($id, $this->instant(1)));
+            $this->assertSame(0, $storage->revokeTokensByClient($id, $this->instant(1)));
             $this->assertSame(0, $storage->deleteCodesByClient($id));
             $this->assertSame(0, $storage->deleteCodesBySubject('42', $id));
             $this->assertSame([], $storage->findTokensByFamily($id));
             $this->assertNull($storage->findConsent('42', $id, 'https://example.com/mcp'));
-            $storage->revokeToken($id, $this->at(1));
-            $storage->touchToken($id, $this->at(1));
-            $storage->touchClient($id, $this->at(1));
+            $storage->revokeToken($id, $this->instant(1));
+            $storage->touchToken($id, $this->instant(1));
+            $storage->touchClient($id, $this->instant(1));
             $storage->deleteConsent('42', $id, 'https://example.com/mcp');
         }
     }

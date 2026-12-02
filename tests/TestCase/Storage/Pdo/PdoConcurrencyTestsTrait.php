@@ -33,22 +33,38 @@ trait PdoConcurrencyTestsTrait
         $client = $this->makeClient();
         $storage->saveClient($client);
         $resource = 'https://example.com/mcp';
-        $winner = new Consent(Uuid::v4(), '42', $client->id, $resource, ['content:read'], $this->at(), $this->at());
+        $winner = new Consent(
+            Uuid::v4(),
+            '42',
+            $client->id,
+            $resource,
+            ['content:read'],
+            $this->instant(),
+            $this->instant(),
+        );
         $pdo->beforePrepare(
             'INSERT INTO oauth_consents',
             fn(PDO $pdo) => (new PdoStorage($pdo))->saveConsent($winner),
         );
 
         $storage->saveConsent(
-            new Consent(Uuid::v4(), '42', $client->id, $resource, ['content:write'], $this->at(5), $this->at(5)),
+            new Consent(
+                Uuid::v4(),
+                '42',
+                $client->id,
+                $resource,
+                ['content:write'],
+                $this->instant(5),
+                $this->instant(5),
+            ),
         );
 
         $found = $storage->findConsent('42', $client->id, $resource);
         $this->assertNotNull($found);
         $this->assertSame($winner->id, $found->id);
         $this->assertSame(['content:write'], $found->scopes);
-        $this->assertEquals($this->at(), $found->createdAt);
-        $this->assertEquals($this->at(5), $found->modifiedAt);
+        $this->assertEquals($this->instant(), $found->createdAt);
+        $this->assertEquals($this->instant(5), $found->modifiedAt);
         $this->assertCount(1, $storage->findConsentsBySubject('42'));
     }
 
@@ -67,11 +83,21 @@ trait PdoConcurrencyTestsTrait
         $code = $this->makeCode($used, 20 * $day);
         $storage->saveCode($code);
         $storage->saveConsent(
-            new Consent(Uuid::v4(), '42', $used->id, 'https://example.com/mcp', ['a'], $this->at(), $this->at()),
+            new Consent(
+                Uuid::v4(),
+                '42',
+                $used->id,
+                'https://example.com/mcp',
+                ['a'],
+                $this->instant(),
+                $this->instant(),
+            ),
         );
-        $pdo->beforeTransaction(fn(PDO $pdo) => (new PdoStorage($pdo))->touchClient($used->id, $this->at(10 * $day)));
+        $pdo->beforeTransaction(
+            fn(PDO $pdo) => (new PdoStorage($pdo))->touchClient($used->id, $this->instant(10 * $day)),
+        );
 
-        $result = $storage->prune($this->at(10 * $day), 2 * $day, $day);
+        $result = $storage->prune($this->instant(10 * $day), 2 * $day, $day);
 
         $this->assertSame(1, $result->clients);
         $this->assertSame(0, $result->codes);
@@ -97,7 +123,7 @@ trait PdoConcurrencyTestsTrait
         $fresh = $this->makeToken($client, TokenType::Refresh, expiresIn: 30 * $day, createdAt: 10 * $day);
         $pdo->beforeTransaction(fn(PDO $pdo) => (new PdoStorage($pdo))->saveToken($fresh));
 
-        $result = $storage->prune($this->at(10 * $day), 2 * $day, $day);
+        $result = $storage->prune($this->instant(10 * $day), 2 * $day, $day);
 
         $this->assertSame(0, $result->clients);
         $this->assertSame(1, $result->tokens);
