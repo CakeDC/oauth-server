@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 (2026-12-02)
+
+- `StorageContractTestCase::at()` is now `instant()`, so the class also loads on PHPUnit 9. A storage test of
+  yours that calls `at()` has to call `instant()`.
+- A revocation that MySQL stops to end a deadlock is tried again, up to three times. Several simultaneous exchanges of
+  one authorization code could otherwise answer 500 and leave alive tokens that the reuse had to revoke.
+
 ## 1.0.0 (2026-11-07)
 
 First stable release. Closes the known issues of 1.0.0-beta1.

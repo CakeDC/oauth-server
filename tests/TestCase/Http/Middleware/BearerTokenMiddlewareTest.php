@@ -5,6 +5,7 @@ namespace CakeDC\OAuth\Server\Test\TestCase\Http\Middleware;
 
 use CakeDC\OAuth\Server\Owner\ResourceOwner;
 use CakeDC\OAuth\Server\Test\Support\Fixtures;
+use CakeDC\OAuth\Server\Test\Support\RawHeaderRequest;
 use CakeDC\OAuth\Server\Test\Support\ServerHarness;
 use CakeDC\OAuth\Server\Token\ValidatedToken;
 use InvalidArgumentException;
@@ -53,14 +54,23 @@ class BearerTokenMiddlewareTest extends TestCase
      */
     private function call(?string $authorization, array $requiredScopes = []): ResponseInterface
     {
+        $headers = $authorization === null ? [] : ['Authorization' => $authorization];
+
+        return $this->send($this->harness->request('POST', Fixtures::MCP, $headers), $requiredScopes);
+    }
+
+    /**
+     * @param list<string> $requiredScopes
+     */
+    private function send(ServerRequestInterface $request, array $requiredScopes = []): ResponseInterface
+    {
         $middleware = $this->harness->server->bearerMiddleware(
             Fixtures::MCP,
             'https://example.com/.well-known/oauth-protected-resource/mcp',
             $requiredScopes,
         );
-        $headers = $authorization === null ? [] : ['Authorization' => $authorization];
 
-        return $middleware->process($this->harness->request('POST', Fixtures::MCP, $headers), $this->next);
+        return $middleware->process($request, $this->next);
     }
 
     public function testPassesValidTokensWithTheirOwner(): void
@@ -140,7 +150,9 @@ class BearerTokenMiddlewareTest extends TestCase
 
     public function testATrailingNewlineIsMalformed(): void
     {
-        $response = $this->call("Bearer abc\n");
+        $request = $this->harness->request('POST', Fixtures::MCP);
+
+        $response = $this->send(new RawHeaderRequest($request, 'Authorization', "Bearer abc\n"));
 
         $this->assertSame(400, $response->getStatusCode());
         $this->assertNull($this->seen);

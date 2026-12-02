@@ -10,6 +10,7 @@ use CakeDC\OAuth\Server\Support\Uuid;
 use CakeDC\OAuth\Server\Test\Support\HookedPdo;
 use CakeDC\OAuth\Server\Token\TokenType;
 use PDO;
+use PDOException;
 
 /**
  * Races a sequential contract cannot show: another request commits between the storage's read and its
@@ -33,22 +34,38 @@ trait PdoConcurrencyTestsTrait
         $client = $this->makeClient();
         $storage->saveClient($client);
         $resource = 'https://example.com/mcp';
-        $winner = new Consent(Uuid::v4(), '42', $client->id, $resource, ['content:read'], $this->at(), $this->at());
+        $winner = new Consent(
+            Uuid::v4(),
+            '42',
+            $client->id,
+            $resource,
+            ['content:read'],
+            $this->instant(),
+            $this->instant(),
+        );
         $pdo->beforePrepare(
             'INSERT INTO oauth_consents',
             fn(PDO $pdo) => (new PdoStorage($pdo))->saveConsent($winner),
         );
 
         $storage->saveConsent(
-            new Consent(Uuid::v4(), '42', $client->id, $resource, ['content:write'], $this->at(5), $this->at(5)),
+            new Consent(
+                Uuid::v4(),
+                '42',
+                $client->id,
+                $resource,
+                ['content:write'],
+                $this->instant(5),
+                $this->instant(5),
+            ),
         );
 
         $found = $storage->findConsent('42', $client->id, $resource);
         $this->assertNotNull($found);
         $this->assertSame($winner->id, $found->id);
         $this->assertSame(['content:write'], $found->scopes);
-        $this->assertEquals($this->at(), $found->createdAt);
-        $this->assertEquals($this->at(5), $found->modifiedAt);
+        $this->assertEquals($this->instant(), $found->createdAt);
+        $this->assertEquals($this->instant(5), $found->modifiedAt);
         $this->assertCount(1, $storage->findConsentsBySubject('42'));
     }
 
@@ -67,11 +84,21 @@ trait PdoConcurrencyTestsTrait
         $code = $this->makeCode($used, 20 * $day);
         $storage->saveCode($code);
         $storage->saveConsent(
-            new Consent(Uuid::v4(), '42', $used->id, 'https://example.com/mcp', ['a'], $this->at(), $this->at()),
+            new Consent(
+                Uuid::v4(),
+                '42',
+                $used->id,
+                'https://example.com/mcp',
+                ['a'],
+                $this->instant(),
+                $this->instant(),
+            ),
         );
-        $pdo->beforeTransaction(fn(PDO $pdo) => (new PdoStorage($pdo))->touchClient($used->id, $this->at(10 * $day)));
+        $pdo->beforeTransaction(
+            fn(PDO $pdo) => (new PdoStorage($pdo))->touchClient($used->id, $this->instant(10 * $day)),
+        );
 
-        $result = $storage->prune($this->at(10 * $day), 2 * $day, $day);
+        $result = $storage->prune($this->instant(10 * $day), 2 * $day, $day);
 
         $this->assertSame(1, $result->clients);
         $this->assertSame(0, $result->codes);
@@ -97,12 +124,31 @@ trait PdoConcurrencyTestsTrait
         $fresh = $this->makeToken($client, TokenType::Refresh, expiresIn: 30 * $day, createdAt: 10 * $day);
         $pdo->beforeTransaction(fn(PDO $pdo) => (new PdoStorage($pdo))->saveToken($fresh));
 
-        $result = $storage->prune($this->at(10 * $day), 2 * $day, $day);
+        $result = $storage->prune($this->instant(10 * $day), 2 * $day, $day);
 
         $this->assertSame(0, $result->clients);
         $this->assertSame(1, $result->tokens);
         $this->assertNotNull($storage->findClientById($client->id));
         $this->assertNotNull($storage->findTokenById($fresh->id));
         $this->assertNull($storage->findTokenById($old->id));
+    }
+
+    public function testARevocationThatLosesADeadlockIsTriedAgain(): void
+    {
+        $pdo = $this->connect();
+        $storage = new PdoStorage($pdo);
+        $client = $this->makeClient();
+        $storage->saveClient($client);
+        $token = $this->makeToken($client);
+        $storage->saveToken($token);
+        $pdo->beforePrepare('UPDATE oauth_tokens SET revoked_at', static function (): void {
+            $deadlock = new PDOException('Deadlock found when trying to get lock; try restarting transaction');
+            $deadlock->errorInfo = ['40001', 1213, 'Deadlock found when trying to get lock'];
+
+            throw $deadlock;
+        });
+
+        $this->assertSame(1, $storage->revokeTokenFamily($token->familyId, $this->instant(5)));
+        $this->assertNotNull($storage->findTokenById($token->id)?->revokedAt);
     }
 }

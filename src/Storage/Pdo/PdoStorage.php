@@ -12,6 +12,7 @@ use CakeDC\OAuth\Server\Grant\Consent;
 use CakeDC\OAuth\Server\Maintenance\PruneResult;
 use CakeDC\OAuth\Server\Owner\SubjectType;
 use CakeDC\OAuth\Server\Storage\StorageInterface;
+use CakeDC\OAuth\Server\Support\Deadlock;
 use CakeDC\OAuth\Server\Support\Time;
 use CakeDC\OAuth\Server\Token\Token;
 use CakeDC\OAuth\Server\Token\TokenGenerator;
@@ -589,10 +590,10 @@ final class PdoStorage implements StorageInterface
     {
         $time = Time::format($at);
 
-        return $this->execute(
+        return Deadlock::retry(fn(): int => $this->execute(
             "UPDATE {$this->tokens} SET revoked_at = ?, modified = ? WHERE revoked_at IS NULL AND {$where}",
             [$time, $time, ...$params],
-        );
+        ), $this->pdo->inTransaction());
     }
 
     /**
