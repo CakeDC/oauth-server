@@ -132,7 +132,9 @@ class PruneLockTest extends TestCase
             if (!proc_get_status($process)['running']) {
                 $this->fail('prune() finished without waiting for the token insert in flight.');
             }
-            usleep(20000);
+            // InnoDB refreshes innodb_trx only when nobody has read it for 100 ms: asking more often than that would
+            // show for ever what was there at the first read.
+            usleep(150000);
         }
         $this->fail('prune() never waited on the client row.');
     }
