@@ -209,10 +209,15 @@ final class TokenHandler implements RequestHandlerInterface
             throw $e;
         }
         if (!$this->codes->consumeCode($code->id, $now, $familyId)) {
-            $this->revoker->revokeFamily($familyId, 'code_reuse');
-            $winner = $this->codes->findCodeByHash($code->codeHash);
-            if ($winner?->familyId !== null && $winner->familyId !== $familyId) {
-                $this->revoker->revokeFamily($winner->familyId, 'code_reuse');
+            try {
+                $this->revoker->revokeFamily($familyId, 'code_reuse');
+            } finally {
+                // Even when revoking this request's tokens failed: with only two requests nobody else revokes the
+                // winner's.
+                $winner = $this->codes->findCodeByHash($code->codeHash);
+                if ($winner?->familyId !== null && $winner->familyId !== $familyId) {
+                    $this->revoker->revokeFamily($winner->familyId, 'code_reuse');
+                }
             }
             throw OAuthException::invalidGrant('The authorization code was already used.');
         }

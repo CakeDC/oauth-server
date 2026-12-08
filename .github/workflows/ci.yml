@@ -69,6 +69,24 @@ jobs:
         env:
           OAUTH_TEST_MYSQL_DSN: mysql:host=127.0.0.1;port=3307;dbname=oauth
 
+  phpunit-9:
+    # The CakePHP 4 plugin runs StorageContractTestCase on PHPUnit 9.6, which require-dev leaves out.
+    name: Storage contract on PHPUnit 9.6
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.2'
+          extensions: pdo_sqlite
+          coverage: none
+      - uses: ramsey/composer-install@a8d0d959dab41457692a5e2041bd9b757a119e3f # 3.2.1
+      - run: composer require --dev --no-interaction --update-with-all-dependencies "phpunit/phpunit:^9.6"
+      - run: vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/TestCase/Storage/InMemoryStorageTest.php
+      - run: >-
+          vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php
+          tests/TestCase/Storage/Pdo/PdoStorageSqliteTest.php
+
   coding-standard:
     runs-on: ubuntu-24.04
     steps:
