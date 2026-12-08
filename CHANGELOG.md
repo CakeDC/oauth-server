@@ -4,8 +4,13 @@
 
 - `StorageContractTestCase::at()` is now `instant()`, so the class also loads on PHPUnit 9. A storage test of
   yours that calls `at()` has to call `instant()`.
-- A revocation that MySQL stops to end a deadlock is tried again, up to three times. Several simultaneous exchanges of
-  one authorization code could otherwise answer 500 and leave alive tokens that the reuse had to revoke.
+- Schema: the token family index also covers `revoked_at` (`oauth_tokens_family_id_revoked_at` on
+  `(family_id, revoked_at)`, in place of `oauth_tokens_family_id`). On MySQL and MariaDB several simultaneous exchanges
+  of one authorization code made the revocations of different families deadlock, so some answered 500 and left alive
+  tokens that the reuse had to revoke. Existing databases run `schema/upgrades/1.1.0-<driver>.sql` once; see
+  `docs/storage.md`.
+- A revocation, or the deletion of pending codes that comes before revoking a person or a client, is tried again when
+  the database stops it to end a deadlock, up to three times.
 
 ## 1.0.0 (2026-11-07)
 

@@ -252,14 +252,13 @@ final class PdoStorage implements StorageInterface
      */
     public function deleteCodesBySubject(string $subject, ?string $clientInternalId = null): int
     {
-        if ($clientInternalId === null) {
-            return $this->execute("DELETE FROM {$this->codes} WHERE subject = ? AND used_at IS NULL", [$subject]);
-        }
-
-        return $this->execute(
-            "DELETE FROM {$this->codes} WHERE subject = ? AND oauth_client_id = ? AND used_at IS NULL",
-            [$subject, $clientInternalId],
-        );
+        // Revoking a person runs it first: if it failed, none of their tokens would be revoked.
+        return Deadlock::retry(fn(): int => $clientInternalId === null
+            ? $this->execute("DELETE FROM {$this->codes} WHERE subject = ? AND used_at IS NULL", [$subject])
+            : $this->execute(
+                "DELETE FROM {$this->codes} WHERE subject = ? AND oauth_client_id = ? AND used_at IS NULL",
+                [$subject, $clientInternalId],
+            ), $this->pdo->inTransaction());
     }
 
     /**
@@ -267,10 +266,10 @@ final class PdoStorage implements StorageInterface
      */
     public function deleteCodesByClient(string $clientInternalId): int
     {
-        return $this->execute(
+        return Deadlock::retry(fn(): int => $this->execute(
             "DELETE FROM {$this->codes} WHERE oauth_client_id = ? AND used_at IS NULL",
             [$clientInternalId],
-        );
+        ), $this->pdo->inTransaction());
     }
 
     /**

@@ -151,4 +151,26 @@ trait PdoConcurrencyTestsTrait
         $this->assertSame(1, $storage->revokeTokenFamily($token->familyId, $this->instant(5)));
         $this->assertNotNull($storage->findTokenById($token->id)?->revokedAt);
     }
+
+    public function testDeletingPendingCodesThatLosesADeadlockIsTriedAgain(): void
+    {
+        $pdo = $this->connect();
+        $storage = new PdoStorage($pdo);
+        $client = $this->makeClient();
+        $storage->saveClient($client);
+        $storage->saveCode($this->makeCode($client));
+        $storage->saveCode($this->makeCode($client, subject: '7'));
+        foreach (['subject' => '42', 'client' => $client->id] as $by => $value) {
+            $pdo->beforePrepare('DELETE FROM oauth_authorization_codes', static function (): void {
+                $deadlock = new PDOException('Deadlock found when trying to get lock; try restarting transaction');
+                $deadlock->errorInfo = ['40001', 1213, 'Deadlock found when trying to get lock'];
+
+                throw $deadlock;
+            });
+
+            $deleted = $by === 'subject' ? $storage->deleteCodesBySubject($value) : $storage->deleteCodesByClient($value);
+
+            $this->assertSame(1, $deleted, $by);
+        }
+    }
 }
