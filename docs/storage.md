@@ -138,11 +138,42 @@ statement in your database:
 
 The other rules (`consumeCode()`, `markTokenUsed()`, the revocations, the code deletes, the unique
 `client_id`) rest on the single conditional statements and unique keys above. The contract checks their
-results one call at a time, and the endpoint tests replay the races on top of `InMemoryStorage`; no
-committed test runs them in two processes against a database.
+results one call at a time, and the endpoint tests replay the races on top of `InMemoryStorage`. Two
+tests also run them in separate processes against the database: `ConcurrentRefreshTest` (sixteen
+refreshes with one token) and `ConcurrentCodeExchangeTest` (sixteen exchanges of one code, which revoke
+each other's tokens).
 
 With an ORM, use its query builder for these statements (`updateAll()`, `deleteAll()` or the
 equivalent) and check the returned count, rather than loading and saving entities.
+
+### Deadlocks
+
+Concurrent revocations can deadlock on MySQL, MariaDB and PostgreSQL (several replays of one
+authorization code each revoke two token families), and the database then aborts one of them. A lost
+revocation leaves tokens alive. `PdoStorage` runs each revocation, and each deletion of pending codes
+that comes before revoking a person or a client, through `CakeDC\OAuth\Server\Support\Deadlock::retry()`.
+It tries the statement up to three times when it fails with SQLSTATE `40001` or `40P01`, and not at all
+inside a transaction of the caller: the deadlock rolled the whole transaction back, so the error goes
+to whoever opened it. It finds the `PDOException` behind your library's own exception through
+`getPrevious()`. A storage of your own can do the same:
+
+```php
+use CakeDC\OAuth\Server\Support\Deadlock;
+
+public function revokeTokenFamily(string $familyId, DateTimeImmutable $at): int
+{
+    return Deadlock::retry(
+        fn(): int => $this->connection->executeStatement(
+            'UPDATE oauth_tokens SET revoked_at = ?, modified = ? WHERE family_id = ? AND revoked_at IS NULL',
+            [$at->format('Y-m-d H:i:s'), $at->format('Y-m-d H:i:s'), $familyId],
+        ),
+        $this->connection->isTransactionActive(),
+    );
+}
+```
+
+Index the tokens as the schema files do, too. The family index includes `revoked_at`: without it,
+revocations of different families deadlock on MySQL often enough that three tries are not enough.
 
 Other rules the contract pins:
 

@@ -9,9 +9,10 @@ use Throwable;
 
 /**
  * Runs a statement again when the database chose it as the victim of a deadlock. MySQL does that to one of several
- * concurrent revocations of the same token family, and a revocation that is lost leaves tokens alive.
+ * concurrent revocations, and a revocation that is lost leaves tokens alive.
  *
- * @internal Not part of the public API: it may change in any 1.x release.
+ * Public API, for storages of your own as for `PdoStorage` and the ORM storage of cakedc/cakephp-oauth-server:
+ * see docs/storage.md.
  */
 final class Deadlock
 {

@@ -10,7 +10,8 @@
   tokens that the reuse had to revoke. Existing databases run `schema/upgrades/1.1.0-<driver>.sql` once; see
   `docs/storage.md`.
 - A revocation, or the deletion of pending codes that comes before revoking a person or a client, is tried again when
-  the database stops it to end a deadlock, up to three times.
+  the database stops it to end a deadlock, up to three times. `Support\Deadlock::retry()`, which does it, is public
+  API for storages of your own; see "Deadlocks" in `docs/storage.md`.
 - An exchange of an authorization code that another request already consumed revokes the winner's tokens even when
   revoking its own fails. With only two requests nobody else did it.
 
