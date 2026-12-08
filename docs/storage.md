@@ -262,6 +262,10 @@ itself. The policy:
   changelog of that release says so. Run the files of every version between yours and the new one, in
   order, before deploying the new code.
 - Each upgrade file is meant to run once. Take a backup first.
+- `1.1.0`: `schema/upgrades/1.1.0-<driver>.sql` replaces the index `oauth_tokens_family_id` with
+  `oauth_tokens_family_id_revoked_at` on `(family_id, revoked_at)`. On MySQL and MariaDB, without it, several
+  simultaneous exchanges of one authorization code deadlock and leave tokens alive that had to be revoked. On SQLite
+  and PostgreSQL `createTables()` adds the new index next to the old one, which the file then drops.
 - A database created by `1.0.0-beta1` lacks the column `rotation_seal` of `oauth_tokens` (with your
   table prefix if it is not `oauth_`). Add it once, on every driver:
 

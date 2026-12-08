@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     modified DATETIME NOT NULL,
     PRIMARY KEY (id),
     UNIQUE KEY oauth_tokens_token_hash (token_hash),
-    KEY oauth_tokens_family_id (family_id),
+    KEY oauth_tokens_family_id_revoked_at (family_id, revoked_at),
     KEY oauth_tokens_subject_subject_type (subject, subject_type),
     KEY oauth_tokens_oauth_client_id (oauth_client_id),
     KEY oauth_tokens_expires_at (expires_at),

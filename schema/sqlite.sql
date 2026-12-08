@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     modified DATETIME NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS oauth_tokens_family_id ON oauth_tokens (family_id);
+CREATE INDEX IF NOT EXISTS oauth_tokens_family_id_revoked_at ON oauth_tokens (family_id, revoked_at);
 
 CREATE INDEX IF NOT EXISTS oauth_tokens_subject_subject_type ON oauth_tokens (subject, subject_type);
 
