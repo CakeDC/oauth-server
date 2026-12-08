@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 (unreleased)
+## 1.2.0 (2026-12-08)
 
 - `Http\HttpResponder` is public API. The CakePHP plugin builds its 503 answers with it and reads the headers of the
   pages from it; see `docs/pages.md`.
