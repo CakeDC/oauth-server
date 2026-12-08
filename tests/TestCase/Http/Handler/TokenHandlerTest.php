@@ -9,13 +9,18 @@ use CakeDC\OAuth\Server\Event\TokenIssued;
 use CakeDC\OAuth\Server\Http\Handler\TokenHandler;
 use CakeDC\OAuth\Server\Owner\ResourceOwner;
 use CakeDC\OAuth\Server\Owner\SubjectType;
+use CakeDC\OAuth\Server\Storage\TokenRepositoryInterface;
 use CakeDC\OAuth\Server\Test\Support\FakeUsers;
 use CakeDC\OAuth\Server\Test\Support\Fixtures;
 use CakeDC\OAuth\Server\Test\Support\FlakyClientRepository;
+use CakeDC\OAuth\Server\Test\Support\PassThroughTokens;
 use CakeDC\OAuth\Server\Test\Support\RacingCodes;
+use CakeDC\OAuth\Server\Test\Support\RecordingEventDispatcher;
 use CakeDC\OAuth\Server\Test\Support\ServerHarness;
 use CakeDC\OAuth\Server\Token\TokenGenerator;
+use CakeDC\OAuth\Server\Token\TokenRevoker;
 use CakeDC\OAuth\Server\Token\TokenType;
+use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use ReflectionClass;
@@ -295,11 +300,12 @@ class TokenHandlerTest extends TestCase
     }
 
     /**
-     * A token handler whose code repository is wrapped in a RacingCodes.
+     * A token handler whose code repository is wrapped in a RacingCodes, and whose revocations go through
+     * \$tokens when given.
      *
      * @return array{0: \CakeDC\OAuth\Server\Http\Handler\TokenHandler, 1: \CakeDC\OAuth\Server\Test\Support\RacingCodes}
      */
-    private function racingHandler(): array
+    private function racingHandler(?TokenRepositoryInterface $tokens = null): array
     {
         $real = $this->harness->server->tokenHandler();
         $racing = new RacingCodes($this->harness->storage);
@@ -308,6 +314,9 @@ class TokenHandlerTest extends TestCase
             $args[$parameter->getName()] = (new ReflectionProperty($real, $parameter->getName()))->getValue($real);
         }
         $args['codes'] = $racing;
+        if ($tokens !== null) {
+            $args['revoker'] = new TokenRevoker($tokens, $racing, $this->harness->clock, new RecordingEventDispatcher());
+        }
 
         return [new TokenHandler(...$args), $racing];
     }
@@ -373,6 +382,51 @@ class TokenHandlerTest extends TestCase
         $this->assertError($outer, 'invalid_grant');
         $this->assertCount(2, $racing->families);
         $this->assertEveryFamilyRevoked($racing, $code);
+    }
+
+    /**
+     * The losing request cannot revoke its own tokens (the database fails): it still revokes the winner's, so a
+     * reuse with only two requests leaves no token of the winner alive.
+     */
+    public function testALoserThatCannotRevokeItsOwnTokensStillRevokesTheWinners(): void
+    {
+        $client = $this->harness->publicClient();
+        $code = $this->harness->authorizationCode($client);
+        [$handler, $racing] = $this->racingHandler(new class ($this->harness->storage) extends PassThroughTokens {
+            private bool $failed = false;
+
+            public function revokeTokenFamily(string $familyId, DateTimeImmutable $at): int
+            {
+                if (!$this->failed) {
+                    $this->failed = true;
+
+                    throw new RuntimeException('The database went away.');
+                }
+
+                return parent::revokeTokenFamily($familyId, $at);
+            }
+        });
+        $request = fn() => $handler->handle($this->harness->form(
+            'https://example.com/oauth/token',
+            $this->codeFields($client, $code),
+        ));
+        $winner = null;
+        $racing->beforeConsume = function () use (&$winner, $request): void {
+            $winner = $request();
+        };
+
+        $loser = $request();
+
+        $this->assertSame(200, $winner?->getStatusCode());
+        $this->assertError($loser, 'server_error', 500);
+        $this->assertCount(2, $racing->families);
+        $winnerFamily = $racing->families[1];
+        $this->assertSame($winnerFamily, $this->harness->storage->findCodeByHash(TokenGenerator::hash($code))?->familyId);
+        $tokens = $this->harness->storage->findTokensByFamily($winnerFamily);
+        $this->assertNotEmpty($tokens);
+        foreach ($tokens as $token) {
+            $this->assertNotNull($token->revokedAt, 'A token of the winner stayed live.');
+        }
     }
 
     /**
