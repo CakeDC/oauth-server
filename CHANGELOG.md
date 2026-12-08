@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 (2026-12-02)
+## 1.1.0 (2026-12-08)
 
 - `StorageContractTestCase::at()` is now `instant()`, so the class also loads on PHPUnit 9. A storage test of
   yours that calls `at()` has to call `instant()`. The CI runs the storage contract on PHPUnit 9.6 too.
