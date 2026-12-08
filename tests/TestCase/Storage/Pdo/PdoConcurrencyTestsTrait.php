@@ -173,4 +173,43 @@ trait PdoConcurrencyTestsTrait
             $this->assertSame(1, $deleted, $by);
         }
     }
+
+    /**
+     * Inside a transaction of the caller a deadlock ends the whole transaction, so trying the statement again would
+     * run it alone: the error goes to the caller, who decides.
+     */
+    public function testADeadlockInsideTheCallersTransactionIsNotTriedAgain(): void
+    {
+        $pdo = $this->connect();
+        $storage = new PdoStorage($pdo);
+        $client = $this->makeClient();
+        $storage->saveClient($client);
+        $storage->saveCode($this->makeCode($client));
+        $token = $this->makeToken($client);
+        $storage->saveToken($token);
+        $calls = [
+            'UPDATE oauth_tokens' => fn() => $storage->revokeTokenFamily($token->familyId, $this->instant(10)),
+            'DELETE FROM oauth_authorization_codes' => fn() => $storage->deleteCodesBySubject('42'),
+        ];
+        foreach ($calls as $prefix => $call) {
+            $hooks = 0;
+            $pdo->beforePrepare($prefix, static function () use (&$hooks): void {
+                $hooks++;
+                $deadlock = new PDOException('Deadlock found when trying to get lock; try restarting transaction');
+                $deadlock->errorInfo = ['40001', 1213, 'Deadlock found when trying to get lock'];
+
+                throw $deadlock;
+            });
+            $pdo->beginTransaction();
+            try {
+                $call();
+                $this->fail($prefix . ' was tried again inside the transaction.');
+            } catch (PDOException $e) {
+                $this->assertSame('40001', $e->errorInfo[0] ?? null, $prefix);
+            } finally {
+                $pdo->rollBack();
+            }
+            $this->assertSame(1, $hooks, $prefix);
+        }
+    }
 }
