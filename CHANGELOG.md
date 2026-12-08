@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0 (unreleased)
+
+- `Http\HttpResponder` is public API. The CakePHP plugin builds its 503 answers with it and reads the headers of the
+  pages from it; see `docs/pages.md`.
+
 ## 1.1.0 (2026-12-08)
 
 - `StorageContractTestCase::at()` is now `instant()`, so the class also loads on PHPUnit 9. A storage test of

@@ -11,10 +11,11 @@ use SensitiveParameter;
 use stdClass;
 
 /**
- * Builds the server's responses.
+ * Builds the server's responses: JSON that is not cached unless asked, OAuth errors, redirects, CORS, and pages
+ * with the security headers of docs/pages.md.
  *
- * @internal Used by the endpoints and pages of the AuthorizationServer; not part of the public API, it
- * may change in any 1.x release.
+ * Public API, so that a framework integration can answer as the endpoints do when the server cannot be built
+ * (cakedc/cakephp-oauth-server sends its 503s with it), or give its own pages the same headers.
  */
 final class HttpResponder
 {

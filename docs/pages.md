@@ -16,6 +16,19 @@ All pages are sent with `HttpResponder::page()`, which adds these headers:
 The policy has no `form-action` on purpose: browsers apply it to the redirect that follows the consent
 POST and would block the trip back to the client.
 
+`HttpResponder` is public API. A framework integration that renders its own pages, or has to answer
+when the server cannot be built, can create one with its PSR-17 factories and send what the endpoints
+send:
+
+```php
+use CakeDC\OAuth\Server\Exception\OAuthException;
+use CakeDC\OAuth\Server\Http\HttpResponder;
+
+$responder = new HttpResponder($responseFactory, $streamFactory);
+$page = $responder->page($html);                                   // the headers above
+$error = $responder->error(OAuthException::serverError());          // an OAuth error as JSON
+```
+
 ## The consent page
 
 Shown at `/oauth/authorize` when the person has not yet accepted what the client asks for, and every
