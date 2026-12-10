@@ -148,6 +148,14 @@ final class Client
     }
 
     /**
+     * A copy with another secret hash.
+     */
+    public function withSecretHash(string $secretHash): self
+    {
+        return $this->copy(['secretHash' => $secretHash]);
+    }
+
+    /**
      * A copy last used at $at.
      */
     public function withLastUsedAt(DateTimeImmutable $at): self

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace CakeDC\OAuth\Server\Client;
 
 use CakeDC\OAuth\Server\Event\ClientRegistered;
+use CakeDC\OAuth\Server\Event\ClientSecretRegenerated;
 use CakeDC\OAuth\Server\Event\ClientUpdated;
 use CakeDC\OAuth\Server\Exception\ClientNotEditableException;
 use CakeDC\OAuth\Server\Exception\InvalidClientException;
@@ -236,16 +237,7 @@ final class ClientRegistrar
         ?array $scopes,
         bool $allowIntrospection,
     ): Client {
-        $stored = $this->clients->findClientById($client->id);
-        if ($stored === null) {
-            throw new ClientNotEditableException('The client does not exist any more.');
-        }
-        if ($stored->type !== ClientType::Registered) {
-            throw new ClientNotEditableException('Only clients registered by hand can be edited.');
-        }
-        if ($stored->isRevoked()) {
-            throw new ClientNotEditableException('A revoked client cannot be edited.');
-        }
+        $stored = $this->storedManualClient($client);
         $uris = $this->manualSettings(
             $name,
             $redirectUris,
@@ -260,6 +252,52 @@ final class ClientRegistrar
         $this->events->dispatch(new ClientUpdated($updated, $stored));
 
         return $updated;
+    }
+
+    /**
+     * Replaces the secret of a confidential client registered by hand.
+     *
+     * The old secret stops working at once; tokens already issued stay valid. The plaintext exists only in
+     * the returned value, the store keeps its hash. It starts from the stored client, so a revocation made
+     * meanwhile is not undone.
+     *
+     * @param \CakeDC\OAuth\Server\Client\Client $client The client; only its id is used.
+     * @return array{client: \CakeDC\OAuth\Server\Client\Client, secret: string} The stored client and the new secret, shown once.
+     * @throws \CakeDC\OAuth\Server\Exception\ClientNotEditableException When it is gone, revoked, public or not registered by hand.
+     */
+    public function regenerateSecret(Client $client): array
+    {
+        $stored = $this->storedManualClient($client);
+        if ($stored->authMethod === ClientAuthMethod::None) {
+            throw new ClientNotEditableException('A public client has no secret.');
+        }
+        $secret = $this->generator->clientSecret();
+        $saved = $stored->withSecretHash(TokenGenerator::hash($secret));
+        $this->clients->saveClient($saved);
+        $this->events->dispatch(new ClientSecretRegenerated($saved));
+
+        return ['client' => $saved, 'secret' => $secret];
+    }
+
+    /**
+     * Reads the client again and makes sure an administrator may still change it.
+     *
+     * @throws \CakeDC\OAuth\Server\Exception\ClientNotEditableException
+     */
+    private function storedManualClient(Client $client): Client
+    {
+        $stored = $this->clients->findClientById($client->id);
+        if ($stored === null) {
+            throw new ClientNotEditableException('The client does not exist any more.');
+        }
+        if ($stored->type !== ClientType::Registered) {
+            throw new ClientNotEditableException('Only clients registered by hand can be edited.');
+        }
+        if ($stored->isRevoked()) {
+            throw new ClientNotEditableException('A revoked client cannot be edited.');
+        }
+
+        return $stored;
     }
 
     /**

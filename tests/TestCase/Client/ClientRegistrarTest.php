@@ -8,6 +8,7 @@ use CakeDC\OAuth\Server\Client\ClientAuthMethod;
 use CakeDC\OAuth\Server\Client\ClientRegistrar;
 use CakeDC\OAuth\Server\Client\ClientType;
 use CakeDC\OAuth\Server\Event\ClientRegistered;
+use CakeDC\OAuth\Server\Event\ClientSecretRegenerated;
 use CakeDC\OAuth\Server\Event\ClientUpdated;
 use CakeDC\OAuth\Server\Exception\ClientNotEditableException;
 use CakeDC\OAuth\Server\Exception\InvalidClientException;
@@ -554,5 +555,43 @@ class ClientRegistrarTest extends TestCase
         $this->assertCount(1, $events);
         $this->assertEquals($updated, $events[0]->client);
         $this->assertEquals($created, $events[0]->previous);
+    }
+
+    public function testRegenerateSecretStoresANewHash(): void
+    {
+        $created = $this->registrar->create('Original', ['https://a.example/cb'], true);
+        $client = $created['client'];
+
+        $result = $this->registrar->regenerateSecret($client);
+
+        $this->assertNotSame($created['secret'], $result['secret']);
+        $this->assertSame(TokenGenerator::hash($result['secret']), $result['client']->secretHash);
+        $this->assertEquals($client->withSecretHash(TokenGenerator::hash($result['secret'])), $result['client']);
+        $this->assertEquals($result['client'], $this->storage->findClientById($client->id));
+        $events = $this->events->ofType(ClientSecretRegenerated::class);
+        $this->assertCount(1, $events);
+        $this->assertSame(TokenGenerator::hash($result['secret']), $events[0]->client->secretHash);
+    }
+
+    public function testRegenerateSecretRefusesPublicNonManualAndRevokedClients(): void
+    {
+        $public = $this->registrar->create('Public', ['https://a.example/cb'], false)['client'];
+        $dynamic = $this->registrar->register([
+            'redirect_uris' => ['https://a.example/cb'],
+            'token_endpoint_auth_method' => 'client_secret_basic',
+        ])['client'];
+        $revoked = $this->registrar->create('Revoked', ['https://a.example/cb'], true)['client']
+            ->withRevokedAt(new DateTimeImmutable('2026-01-02'));
+        $this->storage->saveClient($revoked);
+
+        foreach ([$public, $dynamic, $revoked] as $client) {
+            try {
+                $this->registrar->regenerateSecret($client);
+                $this->fail('Regenerated.');
+            } catch (ClientNotEditableException) {
+                $this->assertEquals($client, $this->storage->findClientById($client->id));
+            }
+        }
+        $this->assertSame([], $this->events->ofType(ClientSecretRegenerated::class));
     }
 }
