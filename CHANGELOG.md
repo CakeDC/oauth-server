@@ -13,6 +13,9 @@
   edited or re-keyed because it is revoked, deleted or not registered by hand.
 - New events `ClientUpdated`, `ClientSecretRegenerated` (it never carries the secret) and `ClientRevoked`; see
   `docs/events.md`.
+- Authors of custom storages: `StorageContractTestCase` now checks that `saveClient()` on a known client replaces its
+  secret hash, name, redirect URIs, scopes and introspection flag, not only `revokedAt`. `regenerateSecret()` relies
+  on it to stop the old secret at once.
 - `ClientRegistrar`'s `@internal` constructor takes a last optional `?TokenRevoker $revoker`. A registrar built
   without it throws `LogicException` from `revoke()`. `AuthorizationServer::clientRegistrar()` passes it.
 - Revoking a Client ID Metadata Document client locks its URL out for every user of the server; use
