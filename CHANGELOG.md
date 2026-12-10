@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 (unreleased)
+## 1.3.0 (2026-12-10)
 
 - `ClientRegistrar::update()` changes the name, redirect URIs, scopes and introspection flag of a client registered
   by hand. `regenerateSecret()` replaces the secret of a confidential one (the old secret stops at once, issued
