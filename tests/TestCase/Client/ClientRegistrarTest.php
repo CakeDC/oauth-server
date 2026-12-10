@@ -429,6 +429,9 @@ class ClientRegistrarTest extends TestCase
             'one bad uri' => [['name' => 'A', 'uris' => ['https://a.example/cb', 'javascript:alert(1)']], InvalidClientException::FIELD_REDIRECT_URIS, 'javascript:alert(1)'],
             'introspection on public' => [['name' => 'A', 'confidential' => false, 'introspection' => true], InvalidClientException::FIELD_INTROSPECTION, null],
             'code grant without uri' => [['name' => 'A', 'uris' => []], InvalidClientException::FIELD_REDIRECT_URIS, null],
+            'unknown grant type' => [['name' => 'A', 'grants' => ['password']], InvalidClientException::FIELD_GRANT_TYPES, null],
+            'client credentials on public' => [['name' => 'A', 'confidential' => false, 'grants' => ['client_credentials']], InvalidClientException::FIELD_GRANT_TYPES, null],
+            'uri that is not a string' => [['name' => 'A', 'uris' => [123]], InvalidClientException::FIELD_REDIRECT_URIS, null],
         ];
     }
 
@@ -440,6 +443,7 @@ class ClientRegistrarTest extends TestCase
                 $args['name'],
                 $args['uris'] ?? ['https://a.example/cb'],
                 $args['confidential'] ?? true,
+                $args['grants'] ?? ['authorization_code', 'refresh_token'],
                 scopes: $args['scopes'] ?? null,
                 allowIntrospection: $args['introspection'] ?? false,
             );
@@ -536,11 +540,13 @@ class ClientRegistrarTest extends TestCase
         $registrar = $this->revokingRegistrar();
         $registrar->revoke($client);
         $first = $this->storage->findClientById($client->id)?->revokedAt;
+        $this->issueTokens($client, 1);
         $this->events->events = [];
 
         $count = $registrar->revoke($client);
 
-        $this->assertSame(0, $count);
+        $this->assertSame(1, $count);
+        $this->assertCount(1, $this->events->ofType(TokenRevoked::class));
         $this->assertEquals($first, $this->storage->findClientById($client->id)?->revokedAt);
         $this->assertSame([], $this->events->ofType(ClientRevoked::class));
     }
@@ -647,6 +653,43 @@ class ClientRegistrarTest extends TestCase
             $this->registrar->update($stale, 'Other', ['https://b.example/cb'], null, false);
         } finally {
             $this->assertTrue($this->storage->findClientById($stale->id)?->isRevoked());
+        }
+    }
+
+    public function testUpdateFromAStaleCopyKeepsTheNewSecret(): void
+    {
+        $stale = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $regenerated = $this->registrar->regenerateSecret($stale);
+
+        $updated = $this->registrar->update($stale, 'Renamed', ['https://a.example/cb'], null, false);
+
+        $hash = TokenGenerator::hash($regenerated['secret']);
+        $this->assertNotSame($stale->secretHash, $hash);
+        $this->assertSame($hash, $updated->secretHash);
+        $this->assertSame($hash, $this->storage->findClientById($stale->id)?->secretHash);
+    }
+
+    public function testUpdateUsesTheStoredApplicationType(): void
+    {
+        $web = $this->registrar->create('Web', ['https://a.example/cb'], true, applicationType: ApplicationType::Web)['client'];
+
+        try {
+            $this->registrar->update($web, 'Web', ['myapp:/cb'], null, false);
+            $this->fail('Updated.');
+        } catch (InvalidClientException $e) {
+            $this->assertSame(InvalidClientException::FIELD_REDIRECT_URIS, $e->field);
+        }
+    }
+
+    public function testUpdateUsesTheStoredConfidentiality(): void
+    {
+        $public = $this->registrar->create('Public', ['https://a.example/cb'], false)['client'];
+
+        try {
+            $this->registrar->update($public, 'Public', ['https://a.example/cb'], null, true);
+            $this->fail('Updated.');
+        } catch (InvalidClientException $e) {
+            $this->assertSame(InvalidClientException::FIELD_INTROSPECTION, $e->field);
         }
     }
 
