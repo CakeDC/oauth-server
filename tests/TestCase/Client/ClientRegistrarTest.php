@@ -8,6 +8,7 @@ use CakeDC\OAuth\Server\Client\ClientAuthMethod;
 use CakeDC\OAuth\Server\Client\ClientRegistrar;
 use CakeDC\OAuth\Server\Client\ClientType;
 use CakeDC\OAuth\Server\Event\ClientRegistered;
+use CakeDC\OAuth\Server\Exception\InvalidClientException;
 use CakeDC\OAuth\Server\Exception\OAuthException;
 use CakeDC\OAuth\Server\Storage\InMemory\InMemoryStorage;
 use CakeDC\OAuth\Server\Test\Support\Fixtures;
@@ -403,5 +404,36 @@ class ClientRegistrarTest extends TestCase
             $this->events,
             $allowPrivateSchemes,
         );
+    }
+
+    public static function fieldErrors(): array
+    {
+        return [
+            'name' => [['name' => "A\nB"], InvalidClientException::FIELD_NAME, null],
+            'scope' => [['name' => 'A', 'scopes' => ['admin']], InvalidClientException::FIELD_SCOPES, null],
+            'too many uris' => [['name' => 'A', 'uris' => array_fill(0, 11, 'https://a.example/cb')], InvalidClientException::FIELD_REDIRECT_URIS, null],
+            'one bad uri' => [['name' => 'A', 'uris' => ['https://a.example/cb', 'javascript:alert(1)']], InvalidClientException::FIELD_REDIRECT_URIS, 'javascript:alert(1)'],
+            'introspection on public' => [['name' => 'A', 'confidential' => false, 'introspection' => true], InvalidClientException::FIELD_INTROSPECTION, null],
+            'code grant without uri' => [['name' => 'A', 'uris' => []], InvalidClientException::FIELD_REDIRECT_URIS, null],
+        ];
+    }
+
+    #[DataProvider('fieldErrors')]
+    public function testCreateNamesTheFieldThatFailed(array $args, string $field, ?string $uri): void
+    {
+        try {
+            $this->registrar->create(
+                $args['name'],
+                $args['uris'] ?? ['https://a.example/cb'],
+                $args['confidential'] ?? true,
+                scopes: $args['scopes'] ?? null,
+                allowIntrospection: $args['introspection'] ?? false,
+            );
+            $this->fail('Created.');
+        } catch (InvalidClientException $e) {
+            $this->assertSame($field, $e->field);
+            $this->assertSame($uri, $e->redirectUri);
+        }
+        $this->assertSame([], $this->storage->findClients());
     }
 }

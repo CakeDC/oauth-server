@@ -4,13 +4,13 @@ declare(strict_types=1);
 namespace CakeDC\OAuth\Server\Client;
 
 use CakeDC\OAuth\Server\Event\ClientRegistered;
+use CakeDC\OAuth\Server\Exception\InvalidClientException;
 use CakeDC\OAuth\Server\Exception\OAuthException;
 use CakeDC\OAuth\Server\Resource\ResourceRegistry;
 use CakeDC\OAuth\Server\Scope\Scopes;
 use CakeDC\OAuth\Server\Storage\ClientRepositoryInterface;
 use CakeDC\OAuth\Server\Support\Uuid;
 use CakeDC\OAuth\Server\Token\TokenGenerator;
-use InvalidArgumentException;
 use Psr\Clock\ClockInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use SensitiveParameter;
@@ -170,7 +170,7 @@ final class ClientRegistrar
      * @param bool $allowIntrospection May call the introspection endpoint.
      * @param \CakeDC\OAuth\Server\Client\ApplicationType $applicationType Web or native.
      * @return array{client: \CakeDC\OAuth\Server\Client\Client, secret: string|null}
-     * @throws \InvalidArgumentException
+     * @throws \CakeDC\OAuth\Server\Exception\InvalidClientException With the field that failed; it is an InvalidArgumentException.
      */
     public function create(
         string $name,
@@ -181,47 +181,15 @@ final class ClientRegistrar
         bool $allowIntrospection = false,
         ApplicationType $applicationType = ApplicationType::Web,
     ): array {
-        if (ClientMetadata::characterLength($name) > 255 || !ClientMetadata::isUsableName($name)) {
-            throw new InvalidArgumentException(
-                'The name must have 1 to 255 visible characters, without control or invisible characters.',
-            );
-        }
-        if ($scopes !== null) {
-            $known = $this->resources->allScopeNames();
-            foreach ($scopes as $one) {
-                if (!in_array($one, $known, true)) {
-                    throw new InvalidArgumentException(sprintf('The scope "%s" does not exist.', $one));
-                }
-            }
-        }
-        if (count($redirectUris) > self::MAX_REDIRECT_URIS) {
-            throw new InvalidArgumentException(
-                sprintf('Register at most %d redirect URIs.', self::MAX_REDIRECT_URIS),
-            );
-        }
-        foreach ($grantTypes as $grantType) {
-            $known = [GrantType::AUTHORIZATION_CODE, GrantType::REFRESH_TOKEN, GrantType::CLIENT_CREDENTIALS];
-            if (!in_array($grantType, $known, true)) {
-                throw new InvalidArgumentException(sprintf('Unknown grant type "%s".', $grantType));
-            }
-        }
-        if (!$confidential && (in_array(GrantType::CLIENT_CREDENTIALS, $grantTypes, true) || $allowIntrospection)) {
-            throw new InvalidArgumentException('Client credentials and introspection need a confidential client.');
-        }
-        if (in_array(GrantType::AUTHORIZATION_CODE, $grantTypes, true) && $redirectUris === []) {
-            throw new InvalidArgumentException('The authorization code grant needs at least one redirect URI.');
-        }
-        $uris = [];
-        foreach ($redirectUris as $uri) {
-            if (!is_string($uri)) {
-                throw new InvalidArgumentException('Every redirect URI must be a string.');
-            }
-            $error = RedirectUriMatcher::registrationError($uri, $applicationType, true);
-            if ($error !== null) {
-                throw new InvalidArgumentException(sprintf('The redirect URI "%s" %s.', $uri, $error));
-            }
-            $uris[] = $uri;
-        }
+        $uris = $this->manualSettings(
+            $name,
+            $redirectUris,
+            $confidential,
+            $grantTypes,
+            $scopes,
+            $allowIntrospection,
+            $applicationType,
+        );
         $secret = $confidential ? $this->generator->clientSecret() : null;
         $client = new Client(
             id: Uuid::v4(),
@@ -241,6 +209,92 @@ final class ClientRegistrar
         $this->events->dispatch(new ClientRegistered($client));
 
         return ['client' => $client, 'secret' => $secret];
+    }
+
+    /**
+     * Checks what a person typed for a client, the same way for every manual change.
+     *
+     * @param array<mixed> $redirectUris
+     * @param array<mixed> $grantTypes
+     * @param array<mixed>|null $scopes
+     * @return list<string> The validated redirect URIs.
+     * @throws \CakeDC\OAuth\Server\Exception\InvalidClientException
+     */
+    private function manualSettings(
+        string $name,
+        array $redirectUris,
+        bool $confidential,
+        array $grantTypes,
+        ?array $scopes,
+        bool $allowIntrospection,
+        ApplicationType $applicationType,
+    ): array {
+        if (ClientMetadata::characterLength($name) > 255 || !ClientMetadata::isUsableName($name)) {
+            throw new InvalidClientException(
+                'The name must have 1 to 255 visible characters, without control or invisible characters.',
+                InvalidClientException::FIELD_NAME,
+            );
+        }
+        if ($scopes !== null) {
+            $known = $this->resources->allScopeNames();
+            foreach ($scopes as $one) {
+                if (!in_array($one, $known, true)) {
+                    throw new InvalidClientException(
+                        sprintf('The scope "%s" does not exist.', $one),
+                        InvalidClientException::FIELD_SCOPES,
+                    );
+                }
+            }
+        }
+        if (count($redirectUris) > self::MAX_REDIRECT_URIS) {
+            throw new InvalidClientException(
+                sprintf('Register at most %d redirect URIs.', self::MAX_REDIRECT_URIS),
+                InvalidClientException::FIELD_REDIRECT_URIS,
+            );
+        }
+        foreach ($grantTypes as $grantType) {
+            $known = [GrantType::AUTHORIZATION_CODE, GrantType::REFRESH_TOKEN, GrantType::CLIENT_CREDENTIALS];
+            if (!in_array($grantType, $known, true)) {
+                throw new InvalidClientException(
+                    sprintf('Unknown grant type "%s".', $grantType),
+                    InvalidClientException::FIELD_GRANT_TYPES,
+                );
+            }
+        }
+        if (!$confidential && (in_array(GrantType::CLIENT_CREDENTIALS, $grantTypes, true) || $allowIntrospection)) {
+            throw new InvalidClientException(
+                'Client credentials and introspection need a confidential client.',
+                $allowIntrospection
+                    ? InvalidClientException::FIELD_INTROSPECTION
+                    : InvalidClientException::FIELD_GRANT_TYPES,
+            );
+        }
+        if (in_array(GrantType::AUTHORIZATION_CODE, $grantTypes, true) && $redirectUris === []) {
+            throw new InvalidClientException(
+                'The authorization code grant needs at least one redirect URI.',
+                InvalidClientException::FIELD_REDIRECT_URIS,
+            );
+        }
+        $uris = [];
+        foreach ($redirectUris as $uri) {
+            if (!is_string($uri)) {
+                throw new InvalidClientException(
+                    'Every redirect URI must be a string.',
+                    InvalidClientException::FIELD_REDIRECT_URIS,
+                );
+            }
+            $error = RedirectUriMatcher::registrationError($uri, $applicationType, true);
+            if ($error !== null) {
+                throw new InvalidClientException(
+                    sprintf('The redirect URI "%s" %s.', $uri, $error),
+                    InvalidClientException::FIELD_REDIRECT_URIS,
+                    $uri,
+                );
+            }
+            $uris[] = $uri;
+        }
+
+        return $uris;
     }
 
     /**
