@@ -594,4 +594,47 @@ class ClientRegistrarTest extends TestCase
         }
         $this->assertSame([], $this->events->ofType(ClientSecretRegenerated::class));
     }
+
+    public function testRegenerateSecretStartsFromTheStoredClient(): void
+    {
+        $stale = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $this->registrar->update($stale, 'Renamed', ['https://a.example/cb'], null, false);
+
+        $result = $this->registrar->regenerateSecret($stale);
+
+        $this->assertSame('Renamed', $result['client']->name);
+        $this->assertSame('Renamed', $this->storage->findClientById($stale->id)?->name);
+        $this->assertSame(TokenGenerator::hash($result['secret']), $this->storage->findClientById($stale->id)?->secretHash);
+    }
+
+    public function testRegenerateSecretDoesNotUndoARevocation(): void
+    {
+        $stale = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $this->storage->saveClient($stale->withRevokedAt(new DateTimeImmutable('2026-01-02')));
+
+        try {
+            $this->registrar->regenerateSecret($stale);
+            $this->fail('Regenerated.');
+        } catch (ClientNotEditableException) {
+            $stored = $this->storage->findClientById($stale->id);
+            $this->assertTrue($stored?->isRevoked());
+            $this->assertSame($stale->secretHash, $stored->secretHash);
+        }
+        $this->assertSame([], $this->events->ofType(ClientSecretRegenerated::class));
+    }
+
+    public function testRegenerateSecretOfAVanishedClientFails(): void
+    {
+        $created = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $registrar = new ClientRegistrar(
+            new InMemoryStorage(),
+            new TokenGenerator('test'),
+            new FrozenClock(),
+            Fixtures::resources(),
+            $this->events,
+        );
+
+        $this->expectException(ClientNotEditableException::class);
+        $registrar->regenerateSecret($created);
+    }
 }
