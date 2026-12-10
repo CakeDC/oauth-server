@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.3.0 (2026-12-10)
+
+- `ClientRegistrar::update()` changes the name, redirect URIs, scopes and introspection flag of a client registered
+  by hand. `regenerateSecret()` replaces the secret of a confidential one (the old secret stops at once, issued
+  tokens stay valid). `revoke()` marks any client revoked for good and ends its tokens and pending codes, returning
+  the number of tokens. They re-read the stored client first and follow the rules of `create()`. See "Changing a
+  client by hand" in `docs/clients.md`.
+- New `Exception\InvalidClientException` (extends `InvalidArgumentException`), thrown by `create()` and `update()`
+  with the same messages as before. Its `field` and `redirectUri` say what failed, so a form can show it next to the
+  input. New `Exception\ClientNotEditableException` (extends `DomainException`) for a client that cannot be
+  edited or re-keyed because it is revoked, deleted or not registered by hand.
+- New events `ClientUpdated`, `ClientSecretRegenerated` (it never carries the secret) and `ClientRevoked`; see
+  `docs/events.md`.
+- Authors of custom storages: `StorageContractTestCase` now checks that `saveClient()` on a known client replaces its
+  secret hash, name, redirect URIs, scopes and introspection flag, not only `revokedAt`. `regenerateSecret()` relies
+  on it to stop the old secret at once.
+- `ClientRegistrar`'s `@internal` constructor takes a last optional `?TokenRevoker $revoker`. A registrar built
+  without it throws `LogicException` from `revoke()`. `AuthorizationServer::clientRegistrar()` passes it.
+- Revoking a Client ID Metadata Document client locks its URL out for every user of the server; use
+  `cimd.allowedHosts` or `cimd.enabled` to block one temporarily.
+
 ## 1.2.0 (2026-12-08)
 
 - `Http\HttpResponder` is public API. The CakePHP plugin builds its 503 answers with it and reads the headers of the

@@ -38,7 +38,8 @@ class DocsTest extends TestCase
             'invalid_client_metadata', 'invalid_redirect_uri', 'invalid_token', 'server_error',
             'temporarily_unavailable', 'insufficient_scope',
             // Events and the reasons they carry.
-            'TokenIssued', 'TokenRevoked', 'ConsentGranted', 'ClientRegistered', 'RefreshTokenReused',
+            'TokenIssued', 'TokenRevoked', 'ConsentGranted', 'ClientRegistered', 'ClientUpdated', 'ClientSecretRegenerated', 'ClientRevoked',
+            'RefreshTokenReused',
             'AuthorizationDenied', 'not_allowed', 'user_denied', 'code_reuse', 'refresh_reuse', 'grace',
             'rotation_revoked', 'client_revoked', 'issue_failed', 'connection',
             // Endpoints and entry points.
@@ -54,6 +55,7 @@ class DocsTest extends TestCase
             'revoke_token', 'bearerMiddleware', 'forClient', 'scopesFor', 'findBySubject', 'canAuthorize',
             'currentOwner', 'loginResponse', 'family_started_at', 'revokeAllForSubject', 'revokeAllForClient',
             'deleteCodesBySubject', 'deleteCodesByClient', 'SensitiveParameter', 'isValidDescription',
+            'InvalidClientException', 'ClientNotEditableException', 'regenerateSecret', '->update(', '->revoke(',
             'SecretsInTracesTest', 'PruneLockTest', 'mcp/sdk 0.9',
             'tests/Conformance/run.sh', 'conformance.md',
         ];

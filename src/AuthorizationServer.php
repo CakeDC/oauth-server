@@ -265,6 +265,7 @@ final class AuthorizationServer
             $this->config->resources,
             $this->events,
             $this->config->allowPrivateSchemes,
+            $this->tokenRevoker(),
         );
     }
 

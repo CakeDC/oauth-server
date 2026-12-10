@@ -4,13 +4,19 @@ declare(strict_types=1);
 namespace CakeDC\OAuth\Server\Client;
 
 use CakeDC\OAuth\Server\Event\ClientRegistered;
+use CakeDC\OAuth\Server\Event\ClientRevoked;
+use CakeDC\OAuth\Server\Event\ClientSecretRegenerated;
+use CakeDC\OAuth\Server\Event\ClientUpdated;
+use CakeDC\OAuth\Server\Exception\ClientNotEditableException;
+use CakeDC\OAuth\Server\Exception\InvalidClientException;
 use CakeDC\OAuth\Server\Exception\OAuthException;
 use CakeDC\OAuth\Server\Resource\ResourceRegistry;
 use CakeDC\OAuth\Server\Scope\Scopes;
 use CakeDC\OAuth\Server\Storage\ClientRepositoryInterface;
 use CakeDC\OAuth\Server\Support\Uuid;
 use CakeDC\OAuth\Server\Token\TokenGenerator;
-use InvalidArgumentException;
+use CakeDC\OAuth\Server\Token\TokenRevoker;
+use LogicException;
 use Psr\Clock\ClockInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use SensitiveParameter;
@@ -30,6 +36,7 @@ final class ClientRegistrar
      * @param \CakeDC\OAuth\Server\Resource\ResourceRegistry $resources Known scopes.
      * @param \Psr\EventDispatcher\EventDispatcherInterface $events Events.
      * @param bool $allowPrivateSchemes Native clients may use private-use URI schemes.
+     * @param \CakeDC\OAuth\Server\Token\TokenRevoker|null $revoker Ends the tokens of a revoked client.
      */
     public function __construct(
         private readonly ClientRepositoryInterface $clients,
@@ -38,6 +45,7 @@ final class ClientRegistrar
         private readonly ResourceRegistry $resources,
         private readonly EventDispatcherInterface $events,
         private readonly bool $allowPrivateSchemes = false,
+        private readonly ?TokenRevoker $revoker = null,
     ) {
     }
 
@@ -170,7 +178,7 @@ final class ClientRegistrar
      * @param bool $allowIntrospection May call the introspection endpoint.
      * @param \CakeDC\OAuth\Server\Client\ApplicationType $applicationType Web or native.
      * @return array{client: \CakeDC\OAuth\Server\Client\Client, secret: string|null}
-     * @throws \InvalidArgumentException
+     * @throws \CakeDC\OAuth\Server\Exception\InvalidClientException With the field that failed; it is an InvalidArgumentException.
      */
     public function create(
         string $name,
@@ -181,47 +189,15 @@ final class ClientRegistrar
         bool $allowIntrospection = false,
         ApplicationType $applicationType = ApplicationType::Web,
     ): array {
-        if (ClientMetadata::characterLength($name) > 255 || !ClientMetadata::isUsableName($name)) {
-            throw new InvalidArgumentException(
-                'The name must have 1 to 255 visible characters, without control or invisible characters.',
-            );
-        }
-        if ($scopes !== null) {
-            $known = $this->resources->allScopeNames();
-            foreach ($scopes as $one) {
-                if (!in_array($one, $known, true)) {
-                    throw new InvalidArgumentException(sprintf('The scope "%s" does not exist.', $one));
-                }
-            }
-        }
-        if (count($redirectUris) > self::MAX_REDIRECT_URIS) {
-            throw new InvalidArgumentException(
-                sprintf('Register at most %d redirect URIs.', self::MAX_REDIRECT_URIS),
-            );
-        }
-        foreach ($grantTypes as $grantType) {
-            $known = [GrantType::AUTHORIZATION_CODE, GrantType::REFRESH_TOKEN, GrantType::CLIENT_CREDENTIALS];
-            if (!in_array($grantType, $known, true)) {
-                throw new InvalidArgumentException(sprintf('Unknown grant type "%s".', $grantType));
-            }
-        }
-        if (!$confidential && (in_array(GrantType::CLIENT_CREDENTIALS, $grantTypes, true) || $allowIntrospection)) {
-            throw new InvalidArgumentException('Client credentials and introspection need a confidential client.');
-        }
-        if (in_array(GrantType::AUTHORIZATION_CODE, $grantTypes, true) && $redirectUris === []) {
-            throw new InvalidArgumentException('The authorization code grant needs at least one redirect URI.');
-        }
-        $uris = [];
-        foreach ($redirectUris as $uri) {
-            if (!is_string($uri)) {
-                throw new InvalidArgumentException('Every redirect URI must be a string.');
-            }
-            $error = RedirectUriMatcher::registrationError($uri, $applicationType, true);
-            if ($error !== null) {
-                throw new InvalidArgumentException(sprintf('The redirect URI "%s" %s.', $uri, $error));
-            }
-            $uris[] = $uri;
-        }
+        $uris = $this->manualSettings(
+            $name,
+            $redirectUris,
+            $confidential,
+            $grantTypes,
+            $scopes,
+            $allowIntrospection,
+            $applicationType,
+        );
         $secret = $confidential ? $this->generator->clientSecret() : null;
         $client = new Client(
             id: Uuid::v4(),
@@ -241,6 +217,211 @@ final class ClientRegistrar
         $this->events->dispatch(new ClientRegistered($client));
 
         return ['client' => $client, 'secret' => $secret];
+    }
+
+    /**
+     * Changes the name, redirect URIs, scopes and introspection of a client registered by hand.
+     *
+     * Everything else stays: ids, type, application type, authentication method, grant types, secret,
+     * creation and last use, metadata. It starts from the stored client, not from $client, so a change
+     * made meanwhile (a revocation, for one) is not undone.
+     *
+     * @param \CakeDC\OAuth\Server\Client\Client $client The client being edited; only its id is used.
+     * @param string $name Display name.
+     * @param array<mixed> $redirectUris Redirect URIs (strings).
+     * @param list<string>|null $scopes Allowed scopes; null for any.
+     * @param bool $allowIntrospection May call the introspection endpoint.
+     * @return \CakeDC\OAuth\Server\Client\Client The stored client.
+     * @throws \CakeDC\OAuth\Server\Exception\InvalidClientException With the field that failed.
+     * @throws \CakeDC\OAuth\Server\Exception\ClientNotEditableException When it is gone, revoked or not registered by hand.
+     */
+    public function update(
+        Client $client,
+        string $name,
+        array $redirectUris,
+        ?array $scopes,
+        bool $allowIntrospection,
+    ): Client {
+        $stored = $this->storedManualClient($client);
+        $uris = $this->manualSettings(
+            $name,
+            $redirectUris,
+            $stored->authMethod !== ClientAuthMethod::None,
+            $stored->grantTypes,
+            $scopes,
+            $allowIntrospection,
+            $stored->applicationType,
+        );
+        $updated = $stored->withManualSettings(trim($name), $uris, $scopes, $allowIntrospection);
+        $this->clients->saveClient($updated);
+        $this->events->dispatch(new ClientUpdated($updated, $stored));
+
+        return $updated;
+    }
+
+    /**
+     * Replaces the secret of a confidential client registered by hand.
+     *
+     * The old secret stops working at once; tokens already issued stay valid. The plaintext exists only in
+     * the returned value, the store keeps its hash. It starts from the stored client, so a revocation made
+     * meanwhile is not undone.
+     *
+     * @param \CakeDC\OAuth\Server\Client\Client $client The client; only its id is used.
+     * @return array{client: \CakeDC\OAuth\Server\Client\Client, secret: string} The stored client and the new secret, shown once.
+     * @throws \CakeDC\OAuth\Server\Exception\ClientNotEditableException When it is gone, revoked, public or not registered by hand.
+     */
+    public function regenerateSecret(Client $client): array
+    {
+        $stored = $this->storedManualClient($client);
+        if ($stored->authMethod === ClientAuthMethod::None) {
+            throw new ClientNotEditableException('A public client has no secret.');
+        }
+        $secret = $this->generator->clientSecret();
+        $saved = $stored->withSecretHash(TokenGenerator::hash($secret));
+        $this->clients->saveClient($saved);
+        $this->events->dispatch(new ClientSecretRegenerated($saved));
+
+        return ['client' => $saved, 'secret' => $secret];
+    }
+
+    /**
+     * Revokes a client of any kind and ends all its tokens and pending codes.
+     *
+     * It starts from the stored client. A client already revoked keeps its first revocation time and only
+     * has the tokens it still holds ended; ClientRevoked fires once, for the call that revoked it.
+     *
+     * @param \CakeDC\OAuth\Server\Client\Client $client The client; only its id is used.
+     * @return int How many tokens were revoked.
+     * @throws \CakeDC\OAuth\Server\Exception\ClientNotEditableException When it is gone.
+     * @throws \LogicException When the registrar was built without a token revoker.
+     */
+    public function revoke(Client $client): int
+    {
+        if ($this->revoker === null) {
+            throw new LogicException('This registrar was built without a token revoker.');
+        }
+        $stored = $this->clients->findClientById($client->id);
+        if ($stored === null) {
+            throw new ClientNotEditableException('The client does not exist any more.');
+        }
+        $revokedNow = !$stored->isRevoked();
+        if ($revokedNow) {
+            $stored = $stored->withRevokedAt($this->clock->now());
+            $this->clients->saveClient($stored);
+        }
+        $count = $this->revoker->revokeAllForClient($stored);
+        if ($revokedNow) {
+            $this->events->dispatch(new ClientRevoked($stored, $count));
+        }
+
+        return $count;
+    }
+
+    /**
+     * Reads the client again and makes sure an administrator may still change it.
+     *
+     * @throws \CakeDC\OAuth\Server\Exception\ClientNotEditableException
+     */
+    private function storedManualClient(Client $client): Client
+    {
+        $stored = $this->clients->findClientById($client->id);
+        if ($stored === null) {
+            throw new ClientNotEditableException('The client does not exist any more.');
+        }
+        if ($stored->type !== ClientType::Registered) {
+            throw new ClientNotEditableException('Only clients registered by hand can be edited.');
+        }
+        if ($stored->isRevoked()) {
+            throw new ClientNotEditableException('A revoked client cannot be edited.');
+        }
+
+        return $stored;
+    }
+
+    /**
+     * Checks what a person typed for a client, the same way for every manual change.
+     *
+     * @param array<mixed> $redirectUris
+     * @param array<mixed> $grantTypes
+     * @param array<mixed>|null $scopes
+     * @return list<string> The validated redirect URIs.
+     * @throws \CakeDC\OAuth\Server\Exception\InvalidClientException
+     */
+    private function manualSettings(
+        string $name,
+        array $redirectUris,
+        bool $confidential,
+        array $grantTypes,
+        ?array $scopes,
+        bool $allowIntrospection,
+        ApplicationType $applicationType,
+    ): array {
+        if (ClientMetadata::characterLength($name) > 255 || !ClientMetadata::isUsableName($name)) {
+            throw new InvalidClientException(
+                'The name must have 1 to 255 visible characters, without control or invisible characters.',
+                InvalidClientException::FIELD_NAME,
+            );
+        }
+        if ($scopes !== null) {
+            $known = $this->resources->allScopeNames();
+            foreach ($scopes as $one) {
+                if (!in_array($one, $known, true)) {
+                    throw new InvalidClientException(
+                        sprintf('The scope "%s" does not exist.', $one),
+                        InvalidClientException::FIELD_SCOPES,
+                    );
+                }
+            }
+        }
+        if (count($redirectUris) > self::MAX_REDIRECT_URIS) {
+            throw new InvalidClientException(
+                sprintf('Register at most %d redirect URIs.', self::MAX_REDIRECT_URIS),
+                InvalidClientException::FIELD_REDIRECT_URIS,
+            );
+        }
+        foreach ($grantTypes as $grantType) {
+            $known = [GrantType::AUTHORIZATION_CODE, GrantType::REFRESH_TOKEN, GrantType::CLIENT_CREDENTIALS];
+            if (!in_array($grantType, $known, true)) {
+                throw new InvalidClientException(
+                    sprintf('Unknown grant type "%s".', $grantType),
+                    InvalidClientException::FIELD_GRANT_TYPES,
+                );
+            }
+        }
+        if (!$confidential && (in_array(GrantType::CLIENT_CREDENTIALS, $grantTypes, true) || $allowIntrospection)) {
+            throw new InvalidClientException(
+                'Client credentials and introspection need a confidential client.',
+                $allowIntrospection
+                    ? InvalidClientException::FIELD_INTROSPECTION
+                    : InvalidClientException::FIELD_GRANT_TYPES,
+            );
+        }
+        if (in_array(GrantType::AUTHORIZATION_CODE, $grantTypes, true) && $redirectUris === []) {
+            throw new InvalidClientException(
+                'The authorization code grant needs at least one redirect URI.',
+                InvalidClientException::FIELD_REDIRECT_URIS,
+            );
+        }
+        $uris = [];
+        foreach ($redirectUris as $uri) {
+            if (!is_string($uri)) {
+                throw new InvalidClientException(
+                    'Every redirect URI must be a string.',
+                    InvalidClientException::FIELD_REDIRECT_URIS,
+                );
+            }
+            $error = RedirectUriMatcher::registrationError($uri, $applicationType, true);
+            if ($error !== null) {
+                throw new InvalidClientException(
+                    sprintf('The redirect URI "%s" %s.', $uri, $error),
+                    InvalidClientException::FIELD_REDIRECT_URIS,
+                    $uri,
+                );
+            }
+            $uris[] = $uri;
+        }
+
+        return $uris;
     }
 
     /**

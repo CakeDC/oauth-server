@@ -148,11 +148,39 @@ final class Client
     }
 
     /**
+     * A copy with another secret hash.
+     */
+    public function withSecretHash(string $secretHash): self
+    {
+        return $this->copy(['secretHash' => $secretHash]);
+    }
+
+    /**
      * A copy last used at $at.
      */
     public function withLastUsedAt(DateTimeImmutable $at): self
     {
         return $this->copy(['lastUsedAt' => $at]);
+    }
+
+    /**
+     * A copy with the settings an administrator edits by hand replaced.
+     *
+     * @param list<string> $redirectUris Redirect URIs.
+     * @param list<string>|null $scopes Allowed scopes; null for any.
+     */
+    public function withManualSettings(
+        string $name,
+        array $redirectUris,
+        ?array $scopes,
+        bool $allowIntrospection,
+    ): self {
+        return $this->copy([
+            'name' => $name,
+            'redirectUris' => $redirectUris,
+            'scopes' => $scopes,
+            'allowIntrospection' => $allowIntrospection,
+        ]);
     }
 
     /**

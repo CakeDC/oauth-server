@@ -4,17 +4,32 @@ declare(strict_types=1);
 namespace CakeDC\OAuth\Server\Test\TestCase\Client;
 
 use CakeDC\OAuth\Server\Client\ApplicationType;
+use CakeDC\OAuth\Server\Client\Client;
 use CakeDC\OAuth\Server\Client\ClientAuthMethod;
 use CakeDC\OAuth\Server\Client\ClientRegistrar;
 use CakeDC\OAuth\Server\Client\ClientType;
+use CakeDC\OAuth\Server\Config\Lifetimes;
 use CakeDC\OAuth\Server\Event\ClientRegistered;
+use CakeDC\OAuth\Server\Event\ClientRevoked;
+use CakeDC\OAuth\Server\Event\ClientSecretRegenerated;
+use CakeDC\OAuth\Server\Event\ClientUpdated;
+use CakeDC\OAuth\Server\Event\TokenRevoked;
+use CakeDC\OAuth\Server\Exception\ClientNotEditableException;
+use CakeDC\OAuth\Server\Exception\InvalidClientException;
 use CakeDC\OAuth\Server\Exception\OAuthException;
+use CakeDC\OAuth\Server\Grant\AuthorizationCode;
+use CakeDC\OAuth\Server\Owner\SubjectType;
 use CakeDC\OAuth\Server\Storage\InMemory\InMemoryStorage;
+use CakeDC\OAuth\Server\Support\Uuid;
 use CakeDC\OAuth\Server\Test\Support\Fixtures;
 use CakeDC\OAuth\Server\Test\Support\RecordingEventDispatcher;
 use CakeDC\OAuth\Server\Testing\FrozenClock;
 use CakeDC\OAuth\Server\Token\TokenGenerator;
+use CakeDC\OAuth\Server\Token\TokenIssuer;
+use CakeDC\OAuth\Server\Token\TokenRevoker;
+use DateTimeImmutable;
 use InvalidArgumentException;
+use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -403,5 +418,387 @@ class ClientRegistrarTest extends TestCase
             $this->events,
             $allowPrivateSchemes,
         );
+    }
+
+    public static function fieldErrors(): array
+    {
+        return [
+            'name' => [['name' => "A\nB"], InvalidClientException::FIELD_NAME, null],
+            'scope' => [['name' => 'A', 'scopes' => ['admin']], InvalidClientException::FIELD_SCOPES, null],
+            'too many uris' => [['name' => 'A', 'uris' => array_fill(0, 11, 'https://a.example/cb')], InvalidClientException::FIELD_REDIRECT_URIS, null],
+            'one bad uri' => [['name' => 'A', 'uris' => ['https://a.example/cb', 'javascript:alert(1)']], InvalidClientException::FIELD_REDIRECT_URIS, 'javascript:alert(1)'],
+            'introspection on public' => [['name' => 'A', 'confidential' => false, 'introspection' => true], InvalidClientException::FIELD_INTROSPECTION, null],
+            'code grant without uri' => [['name' => 'A', 'uris' => []], InvalidClientException::FIELD_REDIRECT_URIS, null],
+            'unknown grant type' => [['name' => 'A', 'grants' => ['password']], InvalidClientException::FIELD_GRANT_TYPES, null],
+            'client credentials on public' => [['name' => 'A', 'confidential' => false, 'grants' => ['client_credentials']], InvalidClientException::FIELD_GRANT_TYPES, null],
+            'uri that is not a string' => [['name' => 'A', 'uris' => [123]], InvalidClientException::FIELD_REDIRECT_URIS, null],
+        ];
+    }
+
+    #[DataProvider('fieldErrors')]
+    public function testCreateNamesTheFieldThatFailed(array $args, string $field, ?string $uri): void
+    {
+        try {
+            $this->registrar->create(
+                $args['name'],
+                $args['uris'] ?? ['https://a.example/cb'],
+                $args['confidential'] ?? true,
+                $args['grants'] ?? ['authorization_code', 'refresh_token'],
+                scopes: $args['scopes'] ?? null,
+                allowIntrospection: $args['introspection'] ?? false,
+            );
+            $this->fail('Created.');
+        } catch (InvalidClientException $e) {
+            $this->assertSame($field, $e->field);
+            $this->assertSame($uri, $e->redirectUri);
+        }
+        $this->assertSame([], $this->storage->findClients());
+    }
+
+    private function revokingRegistrar(): ClientRegistrar
+    {
+        $clock = new FrozenClock();
+
+        return new ClientRegistrar(
+            $this->storage,
+            new TokenGenerator('test'),
+            $clock,
+            Fixtures::resources(),
+            $this->events,
+            false,
+            new TokenRevoker($this->storage, $this->storage, $clock, $this->events),
+        );
+    }
+
+    private function issueTokens(Client $client, int $families): void
+    {
+        $issuer = new TokenIssuer($this->storage, new TokenGenerator(), new FrozenClock(), $this->events, new Lifetimes());
+        for ($i = 0; $i < $families; $i++) {
+            $issuer->issue($client, '42', SubjectType::User, Fixtures::resources()->defaultResource(), [], 'family-' . $i, false);
+        }
+    }
+
+    private function pendingCode(Client $client): AuthorizationCode
+    {
+        $code = new AuthorizationCode(
+            id: Uuid::v4(),
+            codeHash: TokenGenerator::hash(Uuid::v4()),
+            clientInternalId: $client->id,
+            subject: '42',
+            redirectUri: 'https://app.example.com/cb',
+            resource: Fixtures::MCP,
+            scopes: ['content:read'],
+            codeChallenge: str_repeat('a', 43),
+            expiresAt: new DateTimeImmutable('+60 seconds'),
+            createdAt: new DateTimeImmutable(),
+        );
+        $this->storage->saveCode($code);
+
+        return $code;
+    }
+
+    public function testRevokeMarksTheClientAndEndsItsTokens(): void
+    {
+        $client = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $this->issueTokens($client, 2);
+        $code = $this->pendingCode($client);
+        $this->events->events = [];
+
+        $count = $this->revokingRegistrar()->revoke($client);
+
+        $this->assertSame(2, $count);
+        $stored = $this->storage->findClientById($client->id);
+        $this->assertNotNull($stored?->revokedAt);
+        $this->assertEquals((new FrozenClock())->now(), $stored->revokedAt);
+        $this->assertNull($this->storage->findCodeByHash($code->codeHash));
+        $this->assertCount(1, $this->events->ofType(TokenRevoked::class));
+        $this->assertCount(1, $this->events->ofType(ClientRevoked::class));
+        $this->assertSame(2, $this->events->ofType(ClientRevoked::class)[0]->tokens);
+        $this->assertSame($client->id, $this->events->ofType(ClientRevoked::class)[0]->client->id);
+        $this->assertTrue($this->events->ofType(ClientRevoked::class)[0]->client->isRevoked());
+        $this->assertLessThan(
+            array_search(ClientRevoked::class, array_map('get_class', $this->events->events), true),
+            array_search(TokenRevoked::class, array_map('get_class', $this->events->events), true),
+        );
+    }
+
+    public function testRevokeWorksForEveryKindOfClient(): void
+    {
+        foreach ([ClientType::Dynamic, ClientType::MetadataDocument] as $type) {
+            $client = Fixtures::client(['type' => $type]);
+            $this->storage->saveClient($client);
+
+            $this->assertSame(0, $this->revokingRegistrar()->revoke($client));
+            $this->assertTrue($this->storage->findClientById($client->id)?->isRevoked());
+        }
+    }
+
+    public function testRevokingARevokedClientOnlyEndsTokensLeft(): void
+    {
+        $client = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $this->issueTokens($client, 1);
+        $registrar = $this->revokingRegistrar();
+        $registrar->revoke($client);
+        $first = $this->storage->findClientById($client->id)?->revokedAt;
+        $this->issueTokens($client, 1);
+        $this->events->events = [];
+
+        $count = $registrar->revoke($client);
+
+        $this->assertSame(1, $count);
+        $this->assertCount(1, $this->events->ofType(TokenRevoked::class));
+        $this->assertEquals($first, $this->storage->findClientById($client->id)?->revokedAt);
+        $this->assertSame([], $this->events->ofType(ClientRevoked::class));
+    }
+
+    public function testRevokeOfAVanishedClientIsRefused(): void
+    {
+        $this->expectException(ClientNotEditableException::class);
+
+        $this->revokingRegistrar()->revoke(Fixtures::client());
+    }
+
+    public function testRevokeWithoutARevokerIsALogicError(): void
+    {
+        $client = Fixtures::client();
+        $this->storage->saveClient($client);
+
+        $this->expectException(LogicException::class);
+
+        $this->registrar->revoke($client);
+    }
+
+    public function testUpdateChangesOnlyTheManualSettings(): void
+    {
+        $created = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+
+        $updated = $this->registrar->update(
+            $created,
+            ' Renamed ',
+            ['https://a.example/cb', 'https://b.example/cb'],
+            ['content:read'],
+            true,
+        );
+
+        $stored = $this->storage->findClientById($created->id);
+        foreach ([$updated, $stored] as $client) {
+            $this->assertNotNull($client);
+            $this->assertSame('Renamed', $client->name);
+            $this->assertSame(['https://a.example/cb', 'https://b.example/cb'], $client->redirectUris);
+            $this->assertSame(['content:read'], $client->scopes);
+            $this->assertTrue($client->allowIntrospection);
+            $this->assertSame($created->id, $client->id);
+            $this->assertSame($created->clientId, $client->clientId);
+            $this->assertSame($created->type, $client->type);
+            $this->assertSame($created->applicationType, $client->applicationType);
+            $this->assertSame($created->authMethod, $client->authMethod);
+            $this->assertSame($created->grantTypes, $client->grantTypes);
+            $this->assertSame($created->secretHash, $client->secretHash);
+            $this->assertEquals($created->createdAt, $client->createdAt);
+        }
+    }
+
+    public function testUpdateFollowsTheRulesOfCreate(): void
+    {
+        $created = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+
+        try {
+            $this->registrar->update($created, 'Original', ['not a uri'], null, false);
+            $this->fail('Updated.');
+        } catch (InvalidClientException $e) {
+            $this->assertSame('redirectUris', $e->field);
+        }
+        $this->assertEquals($created, $this->storage->findClientById($created->id));
+    }
+
+    public function testUpdateKeepsPrivateSchemesForNativeClients(): void
+    {
+        $created = $this->registrar->create(
+            'Desktop',
+            ['myapp:/oauth'],
+            false,
+            applicationType: ApplicationType::Native,
+        )['client'];
+
+        $updated = $this->registrar->update($created, 'Desktop', ['myapp:/oauth', 'myapp:/other'], null, false);
+
+        $this->assertSame(['myapp:/oauth', 'myapp:/other'], $updated->redirectUris);
+    }
+
+    public function testUpdateRefusesClientsThatAreNotManual(): void
+    {
+        $dynamic = $this->registrar->register(['redirect_uris' => ['https://a.example/cb']])['client'];
+        $revoked = $this->registrar->create('Revoked', ['https://a.example/cb'], true)['client']
+            ->withRevokedAt(new DateTimeImmutable('2026-01-02'));
+        $this->storage->saveClient($revoked);
+
+        foreach ([$dynamic, $revoked] as $client) {
+            try {
+                $this->registrar->update($client, 'Other', ['https://b.example/cb'], null, false);
+                $this->fail('Updated.');
+            } catch (ClientNotEditableException) {
+                $this->assertEquals($client, $this->storage->findClientById($client->id));
+            }
+        }
+        $this->assertSame([], $this->events->ofType(ClientUpdated::class));
+    }
+
+    public function testUpdateStartsFromTheStoredClient(): void
+    {
+        $stale = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $this->storage->saveClient($stale->withRevokedAt(new DateTimeImmutable('2026-01-02')));
+
+        $this->expectException(ClientNotEditableException::class);
+        try {
+            $this->registrar->update($stale, 'Other', ['https://b.example/cb'], null, false);
+        } finally {
+            $this->assertTrue($this->storage->findClientById($stale->id)?->isRevoked());
+        }
+    }
+
+    public function testUpdateFromAStaleCopyKeepsTheNewSecret(): void
+    {
+        $stale = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $regenerated = $this->registrar->regenerateSecret($stale);
+
+        $updated = $this->registrar->update($stale, 'Renamed', ['https://a.example/cb'], null, false);
+
+        $hash = TokenGenerator::hash($regenerated['secret']);
+        $this->assertNotSame($stale->secretHash, $hash);
+        $this->assertSame($hash, $updated->secretHash);
+        $this->assertSame($hash, $this->storage->findClientById($stale->id)?->secretHash);
+    }
+
+    public function testUpdateUsesTheStoredApplicationType(): void
+    {
+        $web = $this->registrar->create('Web', ['https://a.example/cb'], true, applicationType: ApplicationType::Web)['client'];
+
+        try {
+            $this->registrar->update($web, 'Web', ['myapp:/cb'], null, false);
+            $this->fail('Updated.');
+        } catch (InvalidClientException $e) {
+            $this->assertSame(InvalidClientException::FIELD_REDIRECT_URIS, $e->field);
+        }
+    }
+
+    public function testUpdateUsesTheStoredConfidentiality(): void
+    {
+        $public = $this->registrar->create('Public', ['https://a.example/cb'], false)['client'];
+
+        try {
+            $this->registrar->update($public, 'Public', ['https://a.example/cb'], null, true);
+            $this->fail('Updated.');
+        } catch (InvalidClientException $e) {
+            $this->assertSame(InvalidClientException::FIELD_INTROSPECTION, $e->field);
+        }
+    }
+
+    public function testUpdateOfAVanishedClientFails(): void
+    {
+        $created = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $other = new InMemoryStorage();
+        $registrar = new ClientRegistrar(
+            $other,
+            new TokenGenerator('test'),
+            new FrozenClock(),
+            Fixtures::resources(),
+            $this->events,
+        );
+
+        $this->expectException(ClientNotEditableException::class);
+        $registrar->update($created, 'Other', ['https://b.example/cb'], null, false);
+    }
+
+    public function testUpdateDispatchesClientUpdated(): void
+    {
+        $created = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+
+        $updated = $this->registrar->update($created, 'Renamed', ['https://a.example/cb'], null, false);
+
+        $events = $this->events->ofType(ClientUpdated::class);
+        $this->assertCount(1, $events);
+        $this->assertEquals($updated, $events[0]->client);
+        $this->assertEquals($created, $events[0]->previous);
+    }
+
+    public function testRegenerateSecretStoresANewHash(): void
+    {
+        $created = $this->registrar->create('Original', ['https://a.example/cb'], true);
+        $client = $created['client'];
+
+        $result = $this->registrar->regenerateSecret($client);
+
+        $this->assertNotSame($created['secret'], $result['secret']);
+        $this->assertSame(TokenGenerator::hash($result['secret']), $result['client']->secretHash);
+        $this->assertEquals($client->withSecretHash(TokenGenerator::hash($result['secret'])), $result['client']);
+        $this->assertEquals($result['client'], $this->storage->findClientById($client->id));
+        $events = $this->events->ofType(ClientSecretRegenerated::class);
+        $this->assertCount(1, $events);
+        $this->assertSame(TokenGenerator::hash($result['secret']), $events[0]->client->secretHash);
+    }
+
+    public function testRegenerateSecretRefusesPublicNonManualAndRevokedClients(): void
+    {
+        $public = $this->registrar->create('Public', ['https://a.example/cb'], false)['client'];
+        $dynamic = $this->registrar->register([
+            'redirect_uris' => ['https://a.example/cb'],
+            'token_endpoint_auth_method' => 'client_secret_basic',
+        ])['client'];
+        $revoked = $this->registrar->create('Revoked', ['https://a.example/cb'], true)['client']
+            ->withRevokedAt(new DateTimeImmutable('2026-01-02'));
+        $this->storage->saveClient($revoked);
+
+        foreach ([$public, $dynamic, $revoked] as $client) {
+            try {
+                $this->registrar->regenerateSecret($client);
+                $this->fail('Regenerated.');
+            } catch (ClientNotEditableException) {
+                $this->assertEquals($client, $this->storage->findClientById($client->id));
+            }
+        }
+        $this->assertSame([], $this->events->ofType(ClientSecretRegenerated::class));
+    }
+
+    public function testRegenerateSecretStartsFromTheStoredClient(): void
+    {
+        $stale = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $this->registrar->update($stale, 'Renamed', ['https://a.example/cb'], null, false);
+
+        $result = $this->registrar->regenerateSecret($stale);
+
+        $this->assertSame('Renamed', $result['client']->name);
+        $this->assertSame('Renamed', $this->storage->findClientById($stale->id)?->name);
+        $this->assertSame(TokenGenerator::hash($result['secret']), $this->storage->findClientById($stale->id)?->secretHash);
+    }
+
+    public function testRegenerateSecretDoesNotUndoARevocation(): void
+    {
+        $stale = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $this->storage->saveClient($stale->withRevokedAt(new DateTimeImmutable('2026-01-02')));
+
+        try {
+            $this->registrar->regenerateSecret($stale);
+            $this->fail('Regenerated.');
+        } catch (ClientNotEditableException) {
+            $stored = $this->storage->findClientById($stale->id);
+            $this->assertTrue($stored?->isRevoked());
+            $this->assertSame($stale->secretHash, $stored->secretHash);
+        }
+        $this->assertSame([], $this->events->ofType(ClientSecretRegenerated::class));
+    }
+
+    public function testRegenerateSecretOfAVanishedClientFails(): void
+    {
+        $created = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $registrar = new ClientRegistrar(
+            new InMemoryStorage(),
+            new TokenGenerator('test'),
+            new FrozenClock(),
+            Fixtures::resources(),
+            $this->events,
+        );
+
+        $this->expectException(ClientNotEditableException::class);
+        $registrar->regenerateSecret($created);
     }
 }

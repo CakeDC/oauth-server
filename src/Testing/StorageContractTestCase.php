@@ -165,6 +165,31 @@ abstract class StorageContractTestCase extends TestCase
     }
 
     /**
+     * Saving a client again replaces its secret hash and the settings an administrator edits. The old
+     * secret stops working at once only if every storage writes the new hash.
+     */
+    public function testSavingAClientAgainReplacesItsSecretHashAndManualSettings(): void
+    {
+        $storage = $this->createStorage();
+        $client = $this->makeClient();
+        $storage->saveClient($client);
+        $newHash = TokenGenerator::hash('another secret');
+        $changed = $client
+            ->withSecretHash($newHash)
+            ->withManualSettings('Renamed', ['https://other.example.com/cb'], ['content:read'], false);
+        $storage->saveClient($changed);
+
+        $found = $storage->findClientById($client->id);
+        $this->assertNotNull($found);
+        $this->assertSame($newHash, $found->secretHash);
+        $this->assertSame('Renamed', $found->name);
+        $this->assertSame(['https://other.example.com/cb'], $found->redirectUris);
+        $this->assertSame(['content:read'], $found->scopes);
+        $this->assertFalse($found->allowIntrospection);
+        $this->assertCount(1, $storage->findClients());
+    }
+
+    /**
      * A stale, un-revoked copy of a client cannot undo a revocation.
      */
     public function testRevocationIsSticky(): void

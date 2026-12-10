@@ -132,10 +132,12 @@ To cut a client off completely and for good (it can no longer authenticate, auth
 ```php
 $client = $server->storage()->findClientByClientId($clientId);
 if ($client !== null) {
-    $server->storage()->saveClient($client->withRevokedAt($server->clock()->now()));
-    $server->tokenRevoker()->revokeAllForClient($client);
+    $server->clientRegistrar()->revoke($client);
 }
 ```
+
+`revoke()` marks the client revoked, ends its tokens and pending codes, and dispatches `ClientRevoked`. Doing the
+same by hand with `saveClient()` and `revokeAllForClient()` works, but it dispatches no `ClientRevoked`.
 
 Revocation of a client is permanent in storage: `saveClient()` never clears `revokedAt`, so a metadata
 refresh or a stale copy cannot bring the client back. Its tokens are rejected at once
