@@ -156,6 +156,26 @@ final class Client
     }
 
     /**
+     * A copy with the settings an administrator edits by hand replaced.
+     *
+     * @param list<string> $redirectUris Redirect URIs.
+     * @param list<string>|null $scopes Allowed scopes; null for any.
+     */
+    public function withManualSettings(
+        string $name,
+        array $redirectUris,
+        ?array $scopes,
+        bool $allowIntrospection,
+    ): self {
+        return $this->copy([
+            'name' => $name,
+            'redirectUris' => $redirectUris,
+            'scopes' => $scopes,
+            'allowIntrospection' => $allowIntrospection,
+        ]);
+    }
+
+    /**
      * A copy with some properties replaced.
      *
      * @param array<string, mixed> $changes Property => value.

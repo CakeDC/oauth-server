@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace CakeDC\OAuth\Server\Client;
 
 use CakeDC\OAuth\Server\Event\ClientRegistered;
+use CakeDC\OAuth\Server\Event\ClientUpdated;
+use CakeDC\OAuth\Server\Exception\ClientNotEditableException;
 use CakeDC\OAuth\Server\Exception\InvalidClientException;
 use CakeDC\OAuth\Server\Exception\OAuthException;
 use CakeDC\OAuth\Server\Resource\ResourceRegistry;
@@ -209,6 +211,55 @@ final class ClientRegistrar
         $this->events->dispatch(new ClientRegistered($client));
 
         return ['client' => $client, 'secret' => $secret];
+    }
+
+    /**
+     * Changes the name, redirect URIs, scopes and introspection of a client registered by hand.
+     *
+     * Everything else stays: ids, type, application type, authentication method, grant types, secret,
+     * creation and last use, metadata. It starts from the stored client, not from $client, so a change
+     * made meanwhile (a revocation, for one) is not undone.
+     *
+     * @param \CakeDC\OAuth\Server\Client\Client $client The client being edited; only its id is used.
+     * @param string $name Display name.
+     * @param array<mixed> $redirectUris Redirect URIs (strings).
+     * @param list<string>|null $scopes Allowed scopes; null for any.
+     * @param bool $allowIntrospection May call the introspection endpoint.
+     * @return \CakeDC\OAuth\Server\Client\Client The stored client.
+     * @throws \CakeDC\OAuth\Server\Exception\InvalidClientException With the field that failed.
+     * @throws \CakeDC\OAuth\Server\Exception\ClientNotEditableException When it is gone, revoked or not registered by hand.
+     */
+    public function update(
+        Client $client,
+        string $name,
+        array $redirectUris,
+        ?array $scopes,
+        bool $allowIntrospection,
+    ): Client {
+        $stored = $this->clients->findClientById($client->id);
+        if ($stored === null) {
+            throw new ClientNotEditableException('The client does not exist any more.');
+        }
+        if ($stored->type !== ClientType::Registered) {
+            throw new ClientNotEditableException('Only clients registered by hand can be edited.');
+        }
+        if ($stored->isRevoked()) {
+            throw new ClientNotEditableException('A revoked client cannot be edited.');
+        }
+        $uris = $this->manualSettings(
+            $name,
+            $redirectUris,
+            $stored->authMethod !== ClientAuthMethod::None,
+            $stored->grantTypes,
+            $scopes,
+            $allowIntrospection,
+            $stored->applicationType,
+        );
+        $updated = $stored->withManualSettings(trim($name), $uris, $scopes, $allowIntrospection);
+        $this->clients->saveClient($updated);
+        $this->events->dispatch(new ClientUpdated($updated, $stored));
+
+        return $updated;
     }
 
     /**
