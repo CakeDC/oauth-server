@@ -158,17 +158,18 @@ change a grant type, create a new client. A `ClientUpdated` event carries the cl
 
 `regenerateSecret(Client $client): array` is for confidential clients only. The old secret stops working at
 once. Tokens already issued stay valid until they expire or are revoked, so end them as well with
-`TokenRevoker::revokeAllForClient()` if the old secret leaked. A `ClientSecretRegenerated` event is dispatched, and it never carries the secret.
+`TokenRevoker::revokeAllForClient()` if the old secret leaked. A `ClientSecretRegenerated` event is dispatched,
+and it never carries the secret.
 
-`revoke(Client $client): int` works on any client type. It marks the client revoked and ends its tokens and
-pending authorization codes through `TokenRevoker::revokeAllForClient()`, then returns the number of tokens it
-revoked. Revocation is permanent: `saveClient()` never clears `revokedAt`. Revoking a client that is already
-revoked keeps the first `revokedAt`, ends any tokens it still has and dispatches no `ClientRevoked`. This matters when a first call marked the client revoked and then failed, for
-example because a `TokenRevoked` listener threw: calling `revoke()` again ends the tokens left, but
-`ClientRevoked` is not dispatched, since the client was already revoked. Otherwise it
-dispatches `TokenRevoked` (reason `client_revoked`, only if tokens were revoked) and then `ClientRevoked`. The
-registrar you get from `AuthorizationServer::clientRegistrar()` can revoke. One built by hand without a
-`TokenRevoker` throws `LogicException` from `revoke()`.
+`revoke(Client $client): int` works on any client type. It marks the client revoked, ends its tokens and pending
+authorization codes through `TokenRevoker::revokeAllForClient()`, and returns the number of tokens it revoked. It
+dispatches `TokenRevoked` (reason `client_revoked`, only if tokens were revoked) and then `ClientRevoked`.
+Revocation is permanent: `saveClient()` never clears `revokedAt`.
+
+Revoking a client that is already revoked keeps the first `revokedAt`, ends any tokens it still has and dispatches
+no `ClientRevoked`. That is how you finish a revocation whose first call failed halfway, for example because a
+`TokenRevoked` listener threw. The registrar you get from `AuthorizationServer::clientRegistrar()` can revoke; one
+built by hand without a `TokenRevoker` throws `LogicException` from `revoke()`.
 
 Revoking a client that came from a Client ID Metadata Document locks that URL out for every user of the server:
 the resolver returns the revoked row and never fetches the document again. To block one temporarily, use
