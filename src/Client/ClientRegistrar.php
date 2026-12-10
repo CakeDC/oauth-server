@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace CakeDC\OAuth\Server\Client;
 
 use CakeDC\OAuth\Server\Event\ClientRegistered;
+use CakeDC\OAuth\Server\Event\ClientRevoked;
 use CakeDC\OAuth\Server\Event\ClientSecretRegenerated;
 use CakeDC\OAuth\Server\Event\ClientUpdated;
 use CakeDC\OAuth\Server\Exception\ClientNotEditableException;
@@ -14,6 +15,8 @@ use CakeDC\OAuth\Server\Scope\Scopes;
 use CakeDC\OAuth\Server\Storage\ClientRepositoryInterface;
 use CakeDC\OAuth\Server\Support\Uuid;
 use CakeDC\OAuth\Server\Token\TokenGenerator;
+use CakeDC\OAuth\Server\Token\TokenRevoker;
+use LogicException;
 use Psr\Clock\ClockInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use SensitiveParameter;
@@ -33,6 +36,7 @@ final class ClientRegistrar
      * @param \CakeDC\OAuth\Server\Resource\ResourceRegistry $resources Known scopes.
      * @param \Psr\EventDispatcher\EventDispatcherInterface $events Events.
      * @param bool $allowPrivateSchemes Native clients may use private-use URI schemes.
+     * @param \CakeDC\OAuth\Server\Token\TokenRevoker|null $revoker Ends the tokens of a revoked client.
      */
     public function __construct(
         private readonly ClientRepositoryInterface $clients,
@@ -41,6 +45,7 @@ final class ClientRegistrar
         private readonly ResourceRegistry $resources,
         private readonly EventDispatcherInterface $events,
         private readonly bool $allowPrivateSchemes = false,
+        private readonly ?TokenRevoker $revoker = null,
     ) {
     }
 
@@ -277,6 +282,39 @@ final class ClientRegistrar
         $this->events->dispatch(new ClientSecretRegenerated($saved));
 
         return ['client' => $saved, 'secret' => $secret];
+    }
+
+    /**
+     * Revokes a client of any kind and ends all its tokens and pending codes.
+     *
+     * It starts from the stored client. A client already revoked keeps its first revocation time and only
+     * has the tokens it still holds ended; ClientRevoked fires once, for the call that revoked it.
+     *
+     * @param \CakeDC\OAuth\Server\Client\Client $client The client; only its id is used.
+     * @return int How many tokens were revoked.
+     * @throws \CakeDC\OAuth\Server\Exception\ClientNotEditableException When it is gone.
+     * @throws \LogicException When the registrar was built without a token revoker.
+     */
+    public function revoke(Client $client): int
+    {
+        if ($this->revoker === null) {
+            throw new LogicException('This registrar was built without a token revoker.');
+        }
+        $stored = $this->clients->findClientById($client->id);
+        if ($stored === null) {
+            throw new ClientNotEditableException('The client does not exist any more.');
+        }
+        $revokedNow = !$stored->isRevoked();
+        if ($revokedNow) {
+            $stored = $stored->withRevokedAt($this->clock->now());
+            $this->clients->saveClient($stored);
+        }
+        $count = $this->revoker->revokeAllForClient($stored);
+        if ($revokedNow) {
+            $this->events->dispatch(new ClientRevoked($stored, $count));
+        }
+
+        return $count;
     }
 
     /**

@@ -4,22 +4,32 @@ declare(strict_types=1);
 namespace CakeDC\OAuth\Server\Test\TestCase\Client;
 
 use CakeDC\OAuth\Server\Client\ApplicationType;
+use CakeDC\OAuth\Server\Client\Client;
 use CakeDC\OAuth\Server\Client\ClientAuthMethod;
 use CakeDC\OAuth\Server\Client\ClientRegistrar;
 use CakeDC\OAuth\Server\Client\ClientType;
+use CakeDC\OAuth\Server\Config\Lifetimes;
 use CakeDC\OAuth\Server\Event\ClientRegistered;
+use CakeDC\OAuth\Server\Event\ClientRevoked;
 use CakeDC\OAuth\Server\Event\ClientSecretRegenerated;
 use CakeDC\OAuth\Server\Event\ClientUpdated;
+use CakeDC\OAuth\Server\Event\TokenRevoked;
 use CakeDC\OAuth\Server\Exception\ClientNotEditableException;
 use CakeDC\OAuth\Server\Exception\InvalidClientException;
 use CakeDC\OAuth\Server\Exception\OAuthException;
+use CakeDC\OAuth\Server\Grant\AuthorizationCode;
+use CakeDC\OAuth\Server\Owner\SubjectType;
 use CakeDC\OAuth\Server\Storage\InMemory\InMemoryStorage;
+use CakeDC\OAuth\Server\Support\Uuid;
 use CakeDC\OAuth\Server\Test\Support\Fixtures;
 use CakeDC\OAuth\Server\Test\Support\RecordingEventDispatcher;
 use CakeDC\OAuth\Server\Testing\FrozenClock;
 use CakeDC\OAuth\Server\Token\TokenGenerator;
+use CakeDC\OAuth\Server\Token\TokenIssuer;
+use CakeDC\OAuth\Server\Token\TokenRevoker;
 use DateTimeImmutable;
 use InvalidArgumentException;
+use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -439,6 +449,117 @@ class ClientRegistrarTest extends TestCase
             $this->assertSame($uri, $e->redirectUri);
         }
         $this->assertSame([], $this->storage->findClients());
+    }
+
+    private function revokingRegistrar(): ClientRegistrar
+    {
+        $clock = new FrozenClock();
+
+        return new ClientRegistrar(
+            $this->storage,
+            new TokenGenerator('test'),
+            $clock,
+            Fixtures::resources(),
+            $this->events,
+            false,
+            new TokenRevoker($this->storage, $this->storage, $clock, $this->events),
+        );
+    }
+
+    private function issueTokens(Client $client, int $families): void
+    {
+        $issuer = new TokenIssuer($this->storage, new TokenGenerator(), new FrozenClock(), $this->events, new Lifetimes());
+        for ($i = 0; $i < $families; $i++) {
+            $issuer->issue($client, '42', SubjectType::User, Fixtures::resources()->defaultResource(), [], 'family-' . $i, false);
+        }
+    }
+
+    private function pendingCode(Client $client): AuthorizationCode
+    {
+        $code = new AuthorizationCode(
+            id: Uuid::v4(),
+            codeHash: TokenGenerator::hash(Uuid::v4()),
+            clientInternalId: $client->id,
+            subject: '42',
+            redirectUri: 'https://app.example.com/cb',
+            resource: Fixtures::MCP,
+            scopes: ['content:read'],
+            codeChallenge: str_repeat('a', 43),
+            expiresAt: new DateTimeImmutable('+60 seconds'),
+            createdAt: new DateTimeImmutable(),
+        );
+        $this->storage->saveCode($code);
+
+        return $code;
+    }
+
+    public function testRevokeMarksTheClientAndEndsItsTokens(): void
+    {
+        $client = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $this->issueTokens($client, 2);
+        $code = $this->pendingCode($client);
+        $this->events->events = [];
+
+        $count = $this->revokingRegistrar()->revoke($client);
+
+        $this->assertSame(2, $count);
+        $stored = $this->storage->findClientById($client->id);
+        $this->assertNotNull($stored?->revokedAt);
+        $this->assertEquals((new FrozenClock())->now(), $stored->revokedAt);
+        $this->assertNull($this->storage->findCodeByHash($code->codeHash));
+        $this->assertCount(1, $this->events->ofType(TokenRevoked::class));
+        $this->assertCount(1, $this->events->ofType(ClientRevoked::class));
+        $this->assertSame(2, $this->events->ofType(ClientRevoked::class)[0]->tokens);
+        $this->assertSame($client->id, $this->events->ofType(ClientRevoked::class)[0]->client->id);
+        $this->assertTrue($this->events->ofType(ClientRevoked::class)[0]->client->isRevoked());
+        $this->assertLessThan(
+            array_search(ClientRevoked::class, array_map('get_class', $this->events->events), true),
+            array_search(TokenRevoked::class, array_map('get_class', $this->events->events), true),
+        );
+    }
+
+    public function testRevokeWorksForEveryKindOfClient(): void
+    {
+        foreach ([ClientType::Dynamic, ClientType::MetadataDocument] as $type) {
+            $client = Fixtures::client(['type' => $type]);
+            $this->storage->saveClient($client);
+
+            $this->assertSame(0, $this->revokingRegistrar()->revoke($client));
+            $this->assertTrue($this->storage->findClientById($client->id)?->isRevoked());
+        }
+    }
+
+    public function testRevokingARevokedClientOnlyEndsTokensLeft(): void
+    {
+        $client = $this->registrar->create('Original', ['https://a.example/cb'], true)['client'];
+        $this->issueTokens($client, 1);
+        $registrar = $this->revokingRegistrar();
+        $registrar->revoke($client);
+        $first = $this->storage->findClientById($client->id)?->revokedAt;
+        $this->events->events = [];
+
+        $count = $registrar->revoke($client);
+
+        $this->assertSame(0, $count);
+        $this->assertEquals($first, $this->storage->findClientById($client->id)?->revokedAt);
+        $this->assertSame([], $this->events->ofType(ClientRevoked::class));
+    }
+
+    public function testRevokeOfAVanishedClientIsRefused(): void
+    {
+        $this->expectException(ClientNotEditableException::class);
+
+        $this->revokingRegistrar()->revoke(Fixtures::client());
+    }
+
+    public function testRevokeWithoutARevokerIsALogicError(): void
+    {
+        $client = Fixtures::client();
+        $this->storage->saveClient($client);
+
+        $this->expectException(LogicException::class);
+
+        $this->registrar->revoke($client);
     }
 
     public function testUpdateChangesOnlyTheManualSettings(): void

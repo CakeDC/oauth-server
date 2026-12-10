@@ -47,6 +47,16 @@ class AuthorizationServerTest extends TestCase
         $this->assertSame(200, $server->metadataHandler()->handle($request)->getStatusCode());
     }
 
+    public function testTheClientRegistrarCanRevoke(): void
+    {
+        $harness = new ServerHarness();
+        $client = Fixtures::client();
+        $harness->storage->saveClient($client);
+
+        $this->assertSame(0, $harness->server->clientRegistrar()->revoke($client));
+        $this->assertTrue($harness->storage->findClientById($client->id)?->isRevoked());
+    }
+
     public function testPrivateSchemesAreRefusedEverywhereByDefault(): void
     {
         $harness = new ServerHarness();
