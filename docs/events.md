@@ -13,6 +13,9 @@ secrets and codes never appear in an event.
 | `TokenRevoked` | One or more tokens were revoked |
 | `ConsentGranted` | A person approved a client |
 | `ClientRegistered` | A client was registered, dynamically or by hand |
+| `ClientUpdated` | The settings of a client registered by hand were changed with `ClientRegistrar::update()` |
+| `ClientSecretRegenerated` | The secret of a client was replaced with `ClientRegistrar::regenerateSecret()` |
+| `ClientRevoked` | A client was revoked with `ClientRegistrar::revoke()` |
 | `RefreshTokenReused` | A rotated refresh token was presented again outside the grace window |
 | `AuthorizationDenied` | An authorization request was refused |
 
@@ -73,6 +76,35 @@ are created on first use and do not fire it.
 | Property | Type | Meaning |
 | --- | --- | --- |
 | `client` | `Client` | The new client |
+
+## `ClientUpdated`
+
+Fires after `ClientRegistrar::update()`. It does not fire when the call is refused.
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `client` | `Client` | The client as it is now |
+| `previous` | `Client` | The client as it was stored just before the change, so a log can show what changed |
+
+## `ClientSecretRegenerated`
+
+Fires after `ClientRegistrar::regenerateSecret()`. The event never carries the secret, not even its
+hash: the new secret goes only to the caller of `regenerateSecret()`, once.
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `client` | `Client` | The client, with its new secret hash stored |
+
+## `ClientRevoked`
+
+Fires after `ClientRegistrar::revoke()`, once the client is marked revoked and its tokens are ended.
+When tokens were revoked, `TokenRevoked` (reason `client_revoked`) fires first. Revoking a client that
+was already revoked ends the tokens it still has but does not fire `ClientRevoked` again.
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `client` | `Client` | The client, now revoked |
+| `tokens` | int | How many tokens this call revoked |
 
 ## `RefreshTokenReused`
 
