@@ -88,8 +88,9 @@ Fires after `ClientRegistrar::update()`. It does not fire when the call is refus
 
 ## `ClientSecretRegenerated`
 
-Fires after `ClientRegistrar::regenerateSecret()`. The event never carries the secret, not even its
-hash: the new secret goes only to the caller of `regenerateSecret()`, once.
+Fires after `ClientRegistrar::regenerateSecret()`. The event never carries the secret: the new
+secret goes only to the caller of `regenerateSecret()`, once. Its `client` has the new secret hash, as the client
+in every event does.
 
 | Property | Type | Meaning |
 | --- | --- | --- |

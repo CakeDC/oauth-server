@@ -122,8 +122,11 @@ one forever, see [operations](operations.md#revoking-a-client).
 
 For an admin page, `ClientRegistrar` can also change, re-key and revoke a client. `update()` and
 `regenerateSecret()` work only on clients registered by hand (`ClientType::Registered`), never on dynamic
-registrations or metadata document clients, and neither works on a revoked client. Both throw
+registrations or metadata document clients, and neither works on a revoked client. `regenerateSecret()` also
+refuses a public client, which has no secret. Both throw
 `CakeDC\OAuth\Server\Exception\ClientNotEditableException` (a `DomainException`) when the client does not qualify.
+It is a `LogicException` too, and `revoke()` throws a plain `LogicException` when the registrar has no revoker, so
+catch `ClientNotEditableException` first.
 
 ```php
 $registrar = $server->clientRegistrar();
@@ -150,17 +153,19 @@ $ended = $registrar->revoke($client);
 follows the rules of `create()`: the same limits on the name, the redirect URIs and the scopes, and
 introspection only for confidential clients. Native clients may always use private-use schemes here, whatever
 `registration.allowPrivateSchemes` says. It keeps the internal id, the client id, the type, the application
-type, the authentication method, the grant types, the secret hash, `created`, `lastUsed` and the metadata. To
+type, the authentication method, the grant types, the secret hash, `createdAt`, `lastUsedAt` and the metadata. To
 change a grant type, create a new client. A `ClientUpdated` event carries the client and the stored one it replaced.
 
 `regenerateSecret(Client $client): array` is for confidential clients only. The old secret stops working at
-once. Tokens already issued stay valid until they expire or are revoked, so revoke them as well if the old
-secret leaked. A `ClientSecretRegenerated` event is dispatched, and it never carries the secret.
+once. Tokens already issued stay valid until they expire or are revoked, so end them as well with
+`TokenRevoker::revokeAllForClient()` if the old secret leaked. A `ClientSecretRegenerated` event is dispatched, and it never carries the secret.
 
 `revoke(Client $client): int` works on any client type. It marks the client revoked and ends its tokens and
 pending authorization codes through `TokenRevoker::revokeAllForClient()`, then returns the number of tokens it
 revoked. Revocation is permanent: `saveClient()` never clears `revokedAt`. Revoking a client that is already
-revoked keeps the first `revokedAt`, ends any tokens it still has and dispatches no `ClientRevoked`. Otherwise it
+revoked keeps the first `revokedAt`, ends any tokens it still has and dispatches no `ClientRevoked`. This matters when a first call marked the client revoked and then failed, for
+example because a `TokenRevoked` listener threw: calling `revoke()` again ends the tokens left, but
+`ClientRevoked` is not dispatched, since the client was already revoked. Otherwise it
 dispatches `TokenRevoked` (reason `client_revoked`, only if tokens were revoked) and then `ClientRevoked`. The
 registrar you get from `AuthorizationServer::clientRegistrar()` can revoke. One built by hand without a
 `TokenRevoker` throws `LogicException` from `revoke()`.
@@ -172,6 +177,11 @@ the resolver returns the revoked row and never fetches the document again. To bl
 All three methods read the stored client by its internal id before they act, so a stale copy (a form that was
 open for a while) cannot overwrite a change made meanwhile. If the client was deleted since, they throw
 `ClientNotEditableException`; `update()` and `regenerateSecret()` throw it also when it was revoked meanwhile.
+
+The re-read protects a form that was left open for a while, and a revocation can never be undone. It cannot
+protect two writes to the same client in the same instant, for example an `update()` and a `regenerateSecret()`
+running at once: storages update the whole row from the copy they read, so the last write wins and a secret just
+issued may not be the stored one. If that worries you, regenerate the secret again.
 
 Invalid input in `update()` throws `CakeDC\OAuth\Server\Exception\InvalidClientException`, which `create()`
 throws too. It extends `InvalidArgumentException` and keeps the messages `create()` always had. Its readonly
